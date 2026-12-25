@@ -13,11 +13,10 @@
 #include "ReadyOrNot_classes.hpp"
 
 
-namespace SDK
-{
+SDK_NAMESPACE_START
 
 // BlueprintGeneratedClass CyberneticsSwat_V2.CyberneticsSwat_V2_C
-// 0x0000 (0x2830 - 0x2830)
+// 0x0000 (0x29C0 - 0x29C0)
 class ACyberneticsSwat_V2_C final : public ASWATCharacter
 {
 public:
@@ -36,5 +35,4 @@ public:
 };
 DUMPER7_ASSERTS_ACyberneticsSwat_V2_C;
 
-}
-
+SDK_NAMESPACE_END

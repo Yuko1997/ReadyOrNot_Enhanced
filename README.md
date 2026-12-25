@@ -6,6 +6,35 @@ A feature-rich cheat/trainer for Ready or Not, built with C++ using ImGui and Di
 
 ---
 
+## Supported Game Version
+
+- Ready or Not **v1.6.1** (Steam build `27084019`, `ReadyOrNotSteam-Win64-Shipping.exe` dated 2026-12-04)
+- The SDK in `ReadyOrNot/ReadyOrNot_SDK/SDK` was generated from this build; every offset the cheat uses comes from that generated table
+
+| Symbol | Offset |
+| --- | --- |
+| `GObjects` | `0x08C63830` |
+| `GNames` | `0x08B61F78` |
+| `GWorld` | `0x08DD1B48` |
+| `AppendString` | `0x00C99BA0` |
+| `ProcessEvent` | `0x00E54E80` |
+| `ProcessEventIdx` | `0x4D` |
+
+After a game patch, dump the new SDK with [Dumper-7](https://github.com/Encryqed/Dumper-7) and replace the contents of `ReadyOrNot/ReadyOrNot_SDK/SDK`. Nothing else in the project hardcodes version-specific addresses.
+
+### Changes for v1.6.1 (cheat v2.5.0)
+
+- Replaced the bundled SDK with a dump generated from v1.6.1, which restores working ESP, aimbot and weapon features
+- ESP, aimbot, silent aim and bulk operations now scan every streaming level, not just `PersistentLevel`; evidence and dropped weapons commonly live in sub-levels
+- Traps read `ETrapState`, so disabled traps render grey instead of looking armed
+- World lookup prefers the SDK `GWorld` offset and falls back to the game viewport path
+- DirectX 12 is supported: the renderer is detected from the swap chain, and the overlay switches to the `imgui_impl_dx12` backend automatically
+- The module pins itself and drains in-flight hook calls before unload; an injector-side eject can no longer unmap the image while `Present` or `ProcessEvent` still point into it
+- The DX12 backend writes `ReadyOrNot_dx12.log` in the game's working directory and guards init/render with SEH, so a backend fault disables the overlay instead of taking the game down
+- Settings persist as `ReadyOrNot_Settings.ini` next to the DLL (text keys, 87 entries, legacy `.bin` migration); the previous binary blobs were read from the process working directory, which is why they appeared to reset
+
+---
+
 ## Table of Contents
 - [Features](#features)
 - [Quick Start](#quick-start)
@@ -21,7 +50,7 @@ A feature-rich cheat/trainer for Ready or Not, built with C++ using ImGui and Di
 
 ### Prerequisites
 - Ready or Not game installed
-- DirectX 11 mode enabled (not DX12)
+- DirectX 11 or DirectX 12 renderer (detected automatically on injection)
 - Game running in **Windowed** or **Borderless** mode (not fullscreen)
 - A DLL injector (most standard injectors work)
 
@@ -29,7 +58,7 @@ A feature-rich cheat/trainer for Ready or Not, built with C++ using ImGui and Di
 
 1. **Configure the game:**
    - Go to Ready or Not game properties
-   - Set launch option to DirectX 11
+   - Pick DirectX 11 or DirectX 12 in the game's graphics settings; both are supported
    - Ensure the game is NOT running in fullscreen mode
 
 2. **Injection process:**
@@ -37,7 +66,9 @@ A feature-rich cheat/trainer for Ready or Not, built with C++ using ImGui and Di
    - Wait until you reach the main menu screen
    - Use your injector to inject the DLL into `ReadyOrNotSteam-Win64-Shipping.exe`
    - Press `Insert` to open/close the cheat menu
-   - Press `End` to uninject the DLL
+   - Press `End` to disable every hook and close the menu
+
+> **Unloading:** the module pins itself while hooks are live, so an injector-side eject cannot unmap it in the middle of a `Present` call. `End` removes all hooks immediately; the image stays resident until the game exits, and reinjecting the same DLL path in that session is a no-op. Restart the game to load a rebuilt DLL.
 
 ---
 ## Features
@@ -116,6 +147,8 @@ A feature-rich cheat/trainer for Ready or Not, built with C++ using ImGui and Di
 ### Configuration
 - **Auto Save/Load** - Automatically save and restore settings
 - **Manual Save/Load** - Save and load configurations on demand
+
+Settings live in `ReadyOrNot_Settings.ini`, next to the injected DLL, as plain `section.key=value` text. The file is read at injection, written when the menu closes (`Insert`) and every 600 frames, and can be edited by hand. Configs from the older binary format (`*.bin`) are migrated automatically on first start.
 - **Show Enabled Options** - Display active features
 
 ---
@@ -132,23 +165,25 @@ A feature-rich cheat/trainer for Ready or Not, built with C++ using ImGui and Di
 This project is written in C++ and requires Visual Studio to build.
 
 ### Requirements
-- **Visual Studio 2022** (Community Edition or higher)
+- **Visual Studio 2022** (Community Edition or higher) with the `v143` toolset
 - **Windows SDK** (latest version)
-- **DirectX 11 SDK**
-- **ImGui** (already included in the repository)
-- **MinHook** (already included in the repository)
+- **DirectX 11 and DirectX 12 headers** (included in the Windows SDK)
+- **ImGui** and **MinHook** (git submodules of this repository)
 
 ### Building the Project
 
 1. Clone this repository to your local machine
-2. Open `ReadyOrNot.sln` in Visual Studio
-3. Select the `Release` configuration from the dropdown
-4. Build the solution (`Ctrl+Shift+B` or Build → Build Solution)
-5. The compiled DLL will be located in the `x64/Release` folder
+2. Fetch the dependencies: `git submodule update --init --recursive`
+3. Open `ReadyOrNot.sln` in Visual Studio
+4. Select the `Release` and `x64` configuration from the dropdown
+5. Build the solution (`Ctrl+Shift+B` or Build → Build Solution)
+6. The compiled DLL will be located in the `x64/Release` folder
+
+The first build compiles the generated SDK translation units (`Basic.cpp`, `CoreUObject_functions.cpp`, `Engine_functions.cpp`, `ReadyOrNot_functions.cpp`); it takes noticeably longer than later incremental builds.
 
 ### Build Notes
 - Always build in `Release` mode
-- The DLL is designed to be injected into Ready or Not while running in DirectX 11 mode
+- The DLL supports the DirectX 11 and DirectX 12 renderers; the backend is chosen from the swap chain device type
 - Injection should occur at or after the main menu screen
 
 ---
@@ -156,7 +191,7 @@ This project is written in C++ and requires Visual Studio to build.
 ## Troubleshooting
 
 ### Game Crashes on Injection
-- Ensure you're running the game in DirectX 11 mode (not DX12)
+- Verify the game is running with the DirectX 11 or DirectX 12 renderer
 - Verify the game is in Windowed or Borderless mode (not fullscreen)
 - Make sure you're injecting at the main menu, not during loading
 
@@ -164,6 +199,10 @@ This project is written in C++ and requires Visual Studio to build.
 - Press `Insert` key to toggle the menu
 - Ensure the DLL was successfully injected (check your injector's logs)
 - Try reinjecting the DLL
+
+### DirectX 12 Diagnostics
+- The DX12 backend writes `ReadyOrNot_dx12.log` into the game's working directory
+- `[DX12] backend ready` means the overlay attached; `init exception` / `render exception` lines report a guarded failure, and render faults disable the overlay instead of crashing the game
 
 ### Features Not Working
 - Some features may only work in specific game modes

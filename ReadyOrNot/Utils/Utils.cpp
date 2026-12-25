@@ -2,7 +2,9 @@
 
 UWorld* Utils::GetWorldSafe() 
 {
-    UWorld* World = nullptr;
+    UWorld* World = UWorld::GetWorld();
+    if (World && World->VTable) return World;
+
     UEngine* Engine = UEngine::GetEngine();
     if (!Engine) return nullptr;
 
@@ -10,6 +12,8 @@ UWorld* Utils::GetWorldSafe()
     if (!Viewport) return nullptr;
 
     World = Viewport->World;
+    if (!World || !World->VTable) return nullptr;
+
     return World;
 }
 
@@ -38,27 +42,66 @@ unsigned Utils::ConvertImVec4toU32(ImVec4 Color)
     return IM_COL32((int)(Color.x * 255.0f), (int)(Color.y * 255.0f), (int)(Color.z * 255.0f), (int)(Color.w * 255.0f));
 }
 
+std::vector<AActor*> Utils::GetActorsSnapshot()
+{
+    static std::mutex SnapshotMutex;
+    static std::vector<AActor*> Snapshot;
+    static UWorld* SnapshotWorld = nullptr;
+    static std::chrono::steady_clock::time_point LastRefresh;
+
+    std::lock_guard<std::mutex> Lock(SnapshotMutex);
+
+    const auto Now = std::chrono::steady_clock::now();
+    const bool bWorldChanged = SnapshotWorld != GVars.World;
+    const bool bExpired = std::chrono::duration_cast<std::chrono::milliseconds>(Now - LastRefresh).count() >= 100;
+
+    if (!bWorldChanged && !bExpired)
+        return Snapshot;
+
+    SnapshotWorld = GVars.World;
+    LastRefresh = Now;
+    Snapshot.clear();
+
+    if (!GVars.World || !GVars.World->VTable)
+        return Snapshot;
+
+    TArray<ULevel*>& Levels = GVars.World->Levels;
+    if (Levels.Num() <= 0 || Levels.Num() > 4096)
+        return Snapshot;
+
+    for (int l = 0; l < Levels.Num(); l++)
+    {
+        ULevel* Level = Levels[l];
+        if (!Level || !Level->VTable) continue;
+
+        const int32 ActorCount = Level->Actors.Num();
+        if (ActorCount <= 0 || ActorCount > 100000) continue;
+
+        for (int i = 0; i < ActorCount; i++)
+        {
+            AActor* Actor = Level->Actors[i];
+            if (Actor) Snapshot.push_back(Actor);
+        }
+    }
+
+    return Snapshot;
+}
+
+std::vector<AActor*> Utils::GetAllActors()
+{
+    return GetActorsSnapshot();
+}
+
 void Utils::PrintActors(const char* Exclude)
 {
     if (!GVars.World || !GVars.World->VTable) return;
-	ULevel* Level = GVars.Level;
-	if (Level)
+	for (AActor* Actor : GetActorsSnapshot())
 	{
-		if (Level->Actors.Num() > 0 && Level->Actors.Num() < 100000)
-		{
-			for (int i = 0; i < Level->Actors.Num(); i++)
-			{
-				AActor* Actor = Level->Actors[i];
-				if (Actor)
-				{
-					if (!Utils::IsValidActor(Actor)) continue;
-					if (Exclude && Actor->GetName().find(Exclude) != std::string::npos)
-						continue;
+		if (!Utils::IsValidActor(Actor)) continue;
+		if (Exclude && Actor->GetName().find(Exclude) != std::string::npos)
+			continue;
 
-					printf("Actor %d: %s - Class: %s\n", i, Actor->GetName().c_str(), Actor->Class->Name.ToString().c_str());
-				}
-			}
-		}
+		printf("Actor: %s - Class: %s\n", Actor->GetName().c_str(), Actor->Class->Name.ToString().c_str());
 	}
 }
 
@@ -95,18 +138,11 @@ PlayerCheatData& Utils::GetPlayerCheats(APlayerCharacter* Player)
 
 bool Utils::IsValidActor(AActor* Actor)
 {
-    if (!Actor || IsBadReadPtr(Actor, sizeof(void*)) || !Actor->VTable) return false;
-
-    // Use Unreal's built-in validation where possible
-    if (!UKismetSystemLibrary::IsValid(Actor)) return false;
-
-    if (!Actor->Class || !Actor->GetLevel()) return false;
-
-    if (Actor->IsActorBeingDestroyed() || Actor->bActorIsBeingDestroyed) return false;
-
-    // Additional check for RootComponent which is often accessed
+    if (!Actor || IsBadReadPtr(Actor, sizeof(void*))) return false;
+    if (!Actor->VTable) return false;
+    if (!Actor->Class) return false;
+    if (Actor->bActorIsBeingDestroyed) return false;
     if (!Actor->RootComponent) return false;
-
     return true;
 }
 
@@ -149,8 +185,6 @@ AActor* Utils::GetBestTarget(APlayerController* ViewPoint, bool TargetCivs, bool
     if (Utils::bIsLoading || !GVars.World || !GVars.World->VTable) return nullptr;
     if (!GVars.Level || !GVars.GameState || !ViewPoint || !ViewPoint->PlayerCameraManager) return nullptr;
 
-    ULevel* Level = GVars.Level;
-
     static std::string CachedBoneString = "";
     static FName CachedBoneName;
     if (CachedBoneString != TargetBone) {
@@ -167,15 +201,7 @@ AActor* Utils::GetBestTarget(APlayerController* ViewPoint, bool TargetCivs, bool
     FVector2D ViewportCenter = ViewportSize / 2.0;
     float MaxFOVNormalized = MaxFOV / 90.0f;
 
-    std::vector<AActor*> ActorsSafe;
-    if (Level->Actors.Num() > 0 && Level->Actors.Num() < 100000)
-    {
-        for (int i = 0; i < Level->Actors.Num(); i++)
-        {
-            AActor* Actor = Level->Actors[i];
-            if (Actor) ActorsSafe.push_back(Actor);
-        }
-    }
+    const std::vector<AActor*> ActorsSafe = GetActorsSnapshot();
 
     for (AActor* Actor : ActorsSafe)
     {
@@ -352,11 +378,12 @@ bool Utils::IsInLoadingState()
 {
     if (!GVars.World || !GVars.World->VTable) return true;
     
-    if (!GVars.Level) return true;
+    if (!GVars.Level || !GVars.Level->VTable) return true;
 
-    if (!GVars.GameState) return true;
+    if (!GVars.GameState || !GVars.GameState->VTable) return true;
 
-    if (GVars.Level->Actors.Num() < 1) return true; 
+    // Seamless Travel transition maps and empty lobby shells only hold a handful of actors.
+    if (GVars.Level->Actors.Num() < 50) return true; 
 
     return false;
 }
@@ -430,19 +457,10 @@ ACharacter* Utils::GetNearestCharacter(ETeam Team)
     if (!GVars.World || !GVars.World->VTable) return nullptr;
     if (!GVars.Level || !GVars.ReadyOrNotChar) return nullptr;
     
-    ULevel* Level = GVars.Level;
     ACharacter* NearestCharacter = nullptr;
     float NearestDistance = FLT_MAX;
 
-    std::vector<AActor*> ActorsSafe;
-    if (Level->Actors.Num() > 0 && Level->Actors.Num() < 100000)
-    {
-        for (int i = 0; i < Level->Actors.Num(); i++)
-        {
-            AActor* Actor = Level->Actors[i];
-            if (Actor) ActorsSafe.push_back(Actor);
-        }
-    }
+    const std::vector<AActor*> ActorsSafe = GetActorsSnapshot();
 
     for (AActor* Actor : ActorsSafe)
     {

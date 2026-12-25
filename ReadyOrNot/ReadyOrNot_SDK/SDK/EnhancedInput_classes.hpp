@@ -10,18 +10,17 @@
 
 #include "Basic.hpp"
 
-#include "GameplayTags_structs.hpp"
 #include "Engine_classes.hpp"
 #include "CoreUObject_structs.hpp"
 #include "CoreUObject_classes.hpp"
 #include "EnhancedInput_structs.hpp"
+#include "GameplayTags_structs.hpp"
 #include "DeveloperSettings_structs.hpp"
 #include "DeveloperSettings_classes.hpp"
 #include "InputCore_structs.hpp"
 
 
-namespace SDK
-{
+SDK_NAMESPACE_START
 
 // Class EnhancedInput.EnhancedPlayerMappableKeyProfile
 // 0x0078 (0x00A0 - 0x0028)
@@ -164,11 +163,11 @@ public:
 DUMPER7_ASSERTS_UEnhancedInputActionValueBinding;
 
 // Class EnhancedInput.EnhancedInputComponent
-// 0x0038 (0x0160 - 0x0128)
+// 0x0038 (0x0168 - 0x0130)
 class UEnhancedInputComponent : public UInputComponent
 {
 public:
-	uint8                                         Pad_128[0x38];                                     // 0x0128(0x0038)(Fixing Struct Size After Last Property [ Dumper-7 ])
+	uint8                                         Pad_130[0x38];                                     // 0x0130(0x0038)(Fixing Struct Size After Last Property [ Dumper-7 ])
 
 public:
 	struct FInputActionValue GetBoundActionValue(const class UInputAction* Action) const;
@@ -433,7 +432,7 @@ DUMPER7_ASSERTS_UEnhancedInputWorldSubsystem;
 
 // Class EnhancedInput.EnhancedPlayerInput
 // 0x0358 (0x07F0 - 0x0498)
-class UEnhancedPlayerInput final : public UPlayerInput
+class UEnhancedPlayerInput : public UPlayerInput
 {
 public:
 	TMap<class UInputAction*, struct FKeyConsumptionOptions> KeyConsumptionData;                     // 0x0498(0x0050)(Protected, NativeAccessSpecifierProtected)
@@ -1164,5 +1163,4 @@ public:
 };
 DUMPER7_ASSERTS_UPlayerMappableKeySettings;
 
-}
-
+SDK_NAMESPACE_END

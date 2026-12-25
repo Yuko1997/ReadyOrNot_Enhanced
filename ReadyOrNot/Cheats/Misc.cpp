@@ -1,6 +1,100 @@
 #include "pch.h"
+#include "Hooks/DX12Backend.hpp"
 
 using namespace SDK;
+
+namespace
+{
+	std::mutex g_GameThreadActionMutex;
+	std::vector<std::function<void()>> g_GameThreadActions;
+	std::mutex g_PendingEvidenceMutex;
+	std::vector<ABaseWeapon*> g_PendingEvidence;
+	UWorld* g_PendingEvidenceWorld = nullptr;
+	uint64_t g_LastEvidencePickupMs = 0;
+
+	void SafePickupEvidence(AReadyOrNotCharacter* LocalChar, ABaseWeapon* Weapon)
+	{
+		if (!LocalChar || !Weapon) return;
+		__try
+		{
+			LocalChar->PickupEvidence(Weapon);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] PickupEvidence exception 0x%08X (weapon=%p)", GetExceptionCode(), (void*)Weapon);
+		}
+	}
+
+	void SafeInvokeAction(std::function<void()>* Action)
+	{
+		if (!Action || !*Action) return;
+		__try
+		{
+			(*Action)();
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] GameThread action exception 0x%08X", GetExceptionCode());
+		}
+	}
+
+	void SafeReportToTOC(AReadyOrNotCharacter* LocalChar, AReadyOrNotCharacter* TargetChar)
+	{
+		if (!LocalChar || !TargetChar) return;
+		__try
+		{
+			LocalChar->Server_ReportToTOC(TargetChar, false, false);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ReportToTOC exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetChar);
+		}
+	}
+
+	void SafeArrestCharacter(AReadyOrNotCharacter* LocalChar, AReadyOrNotCharacter* TargetChar)
+	{
+		if (!LocalChar || !TargetChar) return;
+		__try
+		{
+			TargetChar->Arrest(LocalChar);
+			TargetChar->ArrestComplete(LocalChar, nullptr);
+			LocalChar->Server_ReportToTOC(TargetChar, false, false);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ArrestCharacter exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetChar);
+		}
+	}
+}
+
+void Cheats::EnqueueGameThreadAction(std::function<void()> Action)
+{
+	if (!Action) return;
+	std::lock_guard<std::mutex> Lock(g_GameThreadActionMutex);
+	g_GameThreadActions.push_back(std::move(Action));
+	g_HasPendingGameThreadActions.store(true, std::memory_order_release);
+}
+
+void Cheats::FlushGameThreadActions()
+{
+	std::vector<std::function<void()>> Pending;
+	{
+		std::lock_guard<std::mutex> Lock(g_GameThreadActionMutex);
+		if (g_GameThreadActions.empty())
+		{
+			g_HasPendingGameThreadActions.store(false, std::memory_order_release);
+			return;
+		}
+		Pending.swap(g_GameThreadActions);
+		g_HasPendingGameThreadActions.store(false, std::memory_order_release);
+	}
+
+	DX12::Log("[Action] Flushing %zu GameThread action(s)", Pending.size());
+	for (auto& Action : Pending)
+	{
+		SafeInvokeAction(&Action);
+	}
+}
 
 FRChatMessage Msg;
 std::vector<AActor*> ActorsCopy;
@@ -213,63 +307,63 @@ void Cheats::AddMag()
 
 void Cheats::ArrestAll(ETeam Team)
 {
-	ULevel* Level = GVars.Level;
-	if (!Level) return;
+	if (!GVars.PlayerController || !GVars.PlayerController->HasAuthority() || !GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
 
-	ActorsCopy.clear();
-	for (int i = 0; i < Level->Actors.Num(); i++)
+	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
+	if (Actors.empty()) return;
+
+	for (AActor* Actor : Actors)
 	{
-		AActor* Actor = Level->Actors[i];
-		if (Actor) ActorsCopy.push_back(Actor);
-	}
-	if (ActorsCopy.empty()) return;
+		if (!Actor || !Utils::IsValidActor(Actor) || Actor == GVars.ReadyOrNotChar) continue;
 
-	for (AActor* Actor : ActorsCopy)
-	{
-		if (!Utils::IsValidActor(Actor)) continue;
-
-		if (Team == ETeam::TEAM_CIVILIAN && Actor->IsA(ACivilianCharacter::StaticClass()) || Team == ETeam::TEAM_SUSPECT && Actor->IsA(ASuspectCharacter::StaticClass()) || Team == ETeam::TEAM_SWAT && Actor->IsA(ASWATCharacter::StaticClass()))
+		if ((Team == ETeam::TEAM_CIVILIAN && Actor->IsA(ACivilianCharacter::StaticClass())) ||
+			(Team == ETeam::TEAM_SUSPECT && Actor->IsA(ASuspectCharacter::StaticClass())) ||
+			(Team == ETeam::TEAM_SWAT && Actor->IsA(ASWATCharacter::StaticClass())))
 		{
 			AReadyOrNotCharacter* Char = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
-			if (!Char) continue;
-			if (!Char->VTable) continue;
-			if (Char->IsArrested()) continue; // Can't re-arrest already arrested civilians or it will crash
-			Char->Arrest(nullptr);
-			Char->ArrestComplete(nullptr, nullptr);
-			Char->Server_ReportToTOC(Char, false, false);
+			if (!Char || !Char->VTable) continue;
+			if (Char->IsDeadOrUnconscious())
+			{
+				SafeReportToTOC(GVars.ReadyOrNotChar, Char);
+				continue;
+			}
+
+			if (Char->IsArrested()) continue;
+
+			SafeArrestCharacter(GVars.ReadyOrNotChar, Char);
 		}
 	}
 }
 
 void Cheats::KillAll(ETeam Team)
 {
-	ULevel* Level = GVars.Level;
-	if (!Level) return;
+	if (!GVars.PlayerController) return;
 
-	ActorsCopy.clear();
-	for (int i = 0; i < Level->Actors.Num(); i++)
+	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
+	if (Actors.empty()) return;
+
+	const bool bHasAuthority = GVars.PlayerController->HasAuthority();
+	const bool bHasLocalChar = GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar);
+
+	for (AActor* Actor : Actors)
 	{
-		AActor* Actor = Level->Actors[i];
-		if (Actor) ActorsCopy.push_back(Actor);
-	}
-	if (ActorsCopy.empty()) return;
+		if (!Actor || !Utils::IsValidActor(Actor) || Actor == GVars.ReadyOrNotChar) continue;
 
-	for (AActor* Actor : ActorsCopy)
-	{
-		if (!Utils::IsValidActor(Actor)) continue;
-
-		if (Team == ETeam::TEAM_SUSPECT && Actor->IsA(ASuspectCharacter::StaticClass()) || Team == ETeam::TEAM_CIVILIAN && Actor->IsA(ACivilianCharacter::StaticClass()) || Team == ETeam::TEAM_SWAT && Actor->IsA(ASWATCharacter::StaticClass()))
+		if ((Team == ETeam::TEAM_SUSPECT && Actor->IsA(ASuspectCharacter::StaticClass())) ||
+			(Team == ETeam::TEAM_CIVILIAN && Actor->IsA(ACivilianCharacter::StaticClass())) ||
+			(Team == ETeam::TEAM_SWAT && Actor->IsA(ASWATCharacter::StaticClass())))
 		{
-			if (GVars.PlayerController->HasAuthority())
-			{
+			AReadyOrNotCharacter* Char = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
+			if (!Char || !Char->VTable || Char->IsDeadOrUnconscious()) continue;
+
+			if (bHasAuthority)
 				reinterpret_cast<APlayerCharacter*>(Actor)->Server_Kill();
-				reinterpret_cast<APlayerCharacter*>(Actor)->Server_ReportToTOC(Actor, false, false);
-			}
 			else
-			{
 				reinterpret_cast<APlayerCharacter*>(Actor)->Kill();
-				reinterpret_cast<APlayerCharacter*>(Actor)->Server_ReportToTOC(Actor, false, false);
-			}
+
+			if (bHasLocalChar)
+				GVars.ReadyOrNotChar->Server_ReportToTOC(Actor, false, false);
 		}
 	}
 }
@@ -303,48 +397,95 @@ void Cheats::DrawReticle()
 
 void Cheats::GetAllEvidence()
 {
-	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar)) return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) || !GVars.World) return;
 
-	ULevel* Level = GVars.Level;
-	if (!Level) return;
-
-	ActorsCopy.clear();
-	for (int i = 0; i < Level->Actors.Num(); i++)
-	{
-		AActor* Actor = Level->Actors[i];
-		if (Actor) ActorsCopy.push_back(Actor);
-	}
-	if (ActorsCopy.empty()) return;
+	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
+	if (Actors.empty()) return;
 
 	std::vector<ABaseWeapon*> Weapons;
 
-	for (AActor* Actor : ActorsCopy)
+	for (AActor* Actor : Actors)
 	{
-		if (!Utils::IsValidActor(Actor)) continue;
+		if (!Actor || !Utils::IsValidActor(Actor)) continue;
 
 		if (Actor->IsA(ABaseWeapon::StaticClass()))
 		{
 			ABaseWeapon* Weapon = reinterpret_cast<ABaseWeapon*>(Actor);
-
-			// Verify both weapon and component are valid
-			if (Weapon && !IsBadReadPtr(Weapon, sizeof(void*)))
+			if (Weapon && Weapon->EvidenceComponent && !IsBadReadPtr(Weapon->EvidenceComponent, sizeof(void*)) &&
+				UKismetSystemLibrary::IsValid(Weapon->EvidenceComponent))
 			{
-				if (Weapon->EvidenceComponent && !IsBadReadPtr(Weapon->EvidenceComponent, sizeof(void*)) && UKismetSystemLibrary::IsValid(Weapon->EvidenceComponent))
+				if (Weapon->EvidenceComponent->CanBeCollected() &&
+					!Weapon->EvidenceComponent->IsBeingCollected() &&
+					!Weapon->EvidenceComponent->IsEvidenceCollected())
 				{
-					if (Weapon->EvidenceComponent->CanBeCollected())
-					{
-						Weapons.push_back(Weapon);
-					}
+					Weapons.push_back(Weapon);
 				}
 			}
 		}
 	}
 
+	if (Weapons.empty()) return;
+
+	std::lock_guard<std::mutex> Lock(g_PendingEvidenceMutex);
+	if (g_PendingEvidenceWorld != GVars.World)
+	{
+		g_PendingEvidence.clear();
+		g_PendingEvidenceWorld = GVars.World;
+	}
+
 	for (ABaseWeapon* Weapon : Weapons)
 	{
-		if (!Weapon || IsBadReadPtr(Weapon, sizeof(void*))) continue;
-		GVars.ReadyOrNotChar->PickupEvidence(Weapon);
+		if (std::find(g_PendingEvidence.begin(), g_PendingEvidence.end(), Weapon) == g_PendingEvidence.end())
+			g_PendingEvidence.push_back(Weapon);
 	}
+
+	g_LastEvidencePickupMs = 0;
+	g_HasPendingEvidence.store(!g_PendingEvidence.empty(), std::memory_order_release);
+}
+
+void Cheats::TickPendingEvidence()
+{
+	ABaseWeapon* WeaponToPickup = nullptr;
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingEvidenceMutex);
+		if (g_PendingEvidence.empty() || Utils::bIsLoading || !GVars.World ||
+			GVars.World != g_PendingEvidenceWorld || !GVars.ReadyOrNotChar ||
+			!Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			g_PendingEvidence.clear();
+			g_PendingEvidenceWorld = nullptr;
+			g_HasPendingEvidence.store(false, std::memory_order_release);
+			return;
+		}
+
+		const uint64_t NowMs = GetTickCount64();
+		if (g_LastEvidencePickupMs != 0 && (NowMs - g_LastEvidencePickupMs) < 150)
+			return;
+
+		while (!g_PendingEvidence.empty())
+		{
+			ABaseWeapon* Candidate = g_PendingEvidence.back();
+			g_PendingEvidence.pop_back();
+
+			if (Candidate && Utils::IsValidActor(Candidate) &&
+				Candidate->EvidenceComponent && !IsBadReadPtr(Candidate->EvidenceComponent, sizeof(void*)) &&
+				UKismetSystemLibrary::IsValid(Candidate->EvidenceComponent) &&
+				Candidate->EvidenceComponent->CanBeCollected() &&
+				!Candidate->EvidenceComponent->IsBeingCollected() &&
+				!Candidate->EvidenceComponent->IsEvidenceCollected())
+			{
+				WeaponToPickup = Candidate;
+				g_LastEvidencePickupMs = NowMs;
+				break;
+			}
+		}
+
+		if (g_PendingEvidence.empty())
+			g_HasPendingEvidence.store(false, std::memory_order_release);
+	}
+
+	if (WeaponToPickup)
+		SafePickupEvidence(GVars.ReadyOrNotChar, WeaponToPickup);
 }
 
 void Cheats::TriggerBot()
@@ -438,6 +579,8 @@ void Cheats::RenderEnabledOptions()
 		ImGui::TextColored(Color, Localization::T("CUSTOM_RETICLE"));
 	if (CVars.TriggerBot)
 		ImGui::TextColored(Color, Localization::T("TRIGGERBOT"));
+	if (CVars.ForceOfficialScore)
+		ImGui::TextColored(Color, Localization::T("FORCE_OFFICIAL_SCORE"));
 
 	CheatOptionsWindowSize = ImGui::GetWindowSize();
 
@@ -610,39 +753,157 @@ void Cheats::NoClipToggle()
 		return;
 	}
 
-	GVars.ReadyOrNotChar->GetMovementComponent()->MovementState.bCanFly = true;
 	auto* RONMovementComponent = GVars.ReadyOrNotChar->CharacterMovement;
 	auto* RONCharacter = GVars.ReadyOrNotChar;
 
+	RONMovementComponent->MovementState.bCanFly = true;
 	RONMovementComponent->SetMovementMode(EMovementMode::MOVE_Flying, 5);
 	RONCharacter->CapsuleComponent->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Ignore);
 }
 
 void Cheats::SurrenderAll(ETeam Team)
 {
-	ULevel* Level = GVars.Level;
-	if (!Level) return;
+	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
+	if (Actors.empty()) return;
 
-	ActorsCopy.clear();
-	for (int i = 0; i < Level->Actors.Num(); i++)
+	for (AActor* Actor : Actors)
 	{
-		AActor* Actor = Level->Actors[i];
-		if (Actor) ActorsCopy.push_back(Actor);
-	}
-	if (ActorsCopy.empty()) return;
-
-	for (AActor* Actor : ActorsCopy)
-	{
-		if (!Actor || !Utils::IsValidActor(Actor)) continue;
-		if (Team == ETeam::TEAM_CIVILIAN && Actor->IsA(ACivilianCharacter::StaticClass()) || Team == ETeam::TEAM_SUSPECT && Actor->IsA(ASuspectCharacter::StaticClass()))
+		if (!Actor || !Utils::IsValidActor(Actor) || Actor == GVars.ReadyOrNotChar) continue;
+		if ((Team == ETeam::TEAM_CIVILIAN && Actor->IsA(ACivilianCharacter::StaticClass())) ||
+			(Team == ETeam::TEAM_SUSPECT && Actor->IsA(ASuspectCharacter::StaticClass())))
 		{
-			AReadyOrNotCharacter* Char = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
-			if (!Char) continue;
-			if (Char->IsArrestedOrSurrendered()) continue; // Can't re-surrender already surrendered civilians or it will crash
-			Char->OnRep_Surrendered();
-			Char->bSurrendered = true;
-			Char->bSurrenderComplete = true;
-			Char->OnRep_Surrendered();
+			if (!Actor->IsA(ACyberneticCharacter::StaticClass())) continue;
+			ACyberneticCharacter* CyberChar = reinterpret_cast<ACyberneticCharacter*>(Actor);
+			if (!CyberChar || !CyberChar->VTable) continue;
+			if (CyberChar->IsArrestedOrSurrendered() || CyberChar->bSurrendered || CyberChar->bSurrenderComplete ||
+				CyberChar->IsDeadOrUnconscious() || CyberChar->IsIncapacitated())
+				continue;
+
+			CyberChar->Surrender();
+		}
+	}
+}
+
+void Cheats::UpdateOfficialScore()
+{
+	if (!CVars.ForceOfficialScore) return;
+
+	static uint64_t LastUpdateMs = 0;
+	const uint64_t NowMs = GetTickCount64();
+	if (NowMs - LastUpdateMs < 250) return;
+	LastUpdateMs = NowMs;
+
+	UWorld* World = GVars.World;
+	if (!World || !World->VTable || !World->PersistentLevel || !World->PersistentLevel->VTable)
+		return;
+
+	static AScoringManager* CachedManager = nullptr;
+	static ULevel* LastLevel = nullptr;
+	static bool bStateInitialized = false;
+	static bool LastKnownOfficialState = false;
+
+	if (World->PersistentLevel != LastLevel)
+	{
+		CachedManager = nullptr;
+		LastLevel = World->PersistentLevel;
+		bStateInitialized = false;
+	}
+
+	if (CachedManager && !Utils::IsValidActor(CachedManager))
+	{
+		CachedManager = nullptr;
+	}
+
+	// 1. Patch AScoringManager
+	if (!CachedManager)
+	{
+		TArray<AActor*>& Actors = World->PersistentLevel->Actors;
+		const int32 Count = Actors.Num();
+		if (Count > 0 && Count < 100000)
+		{
+			for (int32 i = 0; i < Count; i++)
+			{
+				AActor* Actor = Actors[i];
+				if (Actor && Utils::IsValidActor(Actor) && Actor->IsA(AScoringManager::StaticClass()))
+				{
+					CachedManager = static_cast<AScoringManager*>(Actor);
+					printf("[OfficialScore] Found ScoringManager at %p\n", (void*)CachedManager);
+					break;
+				}
+			}
+		}
+	}
+
+	if (CachedManager)
+	{
+		const bool bCurrent = CachedManager->bIsOfficialScoring;
+		if (!bStateInitialized)
+		{
+			LastKnownOfficialState = bCurrent;
+			bStateInitialized = true;
+			printf("[OfficialScore] Initial Official Score State: %s\n", bCurrent ? "TRUE" : "FALSE");
+		}
+		else if (bCurrent != LastKnownOfficialState)
+		{
+			printf("[OfficialScore] Official Score Changed: %s -> %s\n",
+				LastKnownOfficialState ? "TRUE" : "FALSE",
+				bCurrent ? "TRUE" : "FALSE");
+			LastKnownOfficialState = bCurrent;
+		}
+
+		if (!bCurrent)
+		{
+			CachedManager->bIsOfficialScoring = true;
+			LastKnownOfficialState = true;
+			printf("[OfficialScore] Forced bIsOfficialScoring = true\n");
+		}
+	}
+
+	// 2. Patch AReadyOrNotPlayerController
+	if (World->OwningGameInstance && World->OwningGameInstance->LocalPlayers.Num() > 0 && World->OwningGameInstance->LocalPlayers[0])
+	{
+		APlayerController* PC = World->OwningGameInstance->LocalPlayers[0]->PlayerController;
+		if (PC && Utils::IsValidActor(PC) && PC->IsA(AReadyOrNotPlayerController::StaticClass()))
+		{
+			AReadyOrNotPlayerController* RonPC = static_cast<AReadyOrNotPlayerController*>(PC);
+			if (RonPC->bClientModded)
+			{
+				RonPC->bClientModded = false;
+				printf("[OfficialScore] Un-modded Local PlayerController\n");
+			}
+		}
+	}
+
+	// 3. Patch UCommanderProfile
+	if (World->AuthorityGameMode && Utils::IsValidActor(World->AuthorityGameMode))
+	{
+		AGameModeBase* GM = World->AuthorityGameMode;
+		UCommanderProfile* Profile = nullptr;
+
+		if (GM->IsA(ACommanderGM::StaticClass()))
+		{
+			Profile = static_cast<ACommanderGM*>(GM)->CommanderProfile;
+		}
+		else if (GM->IsA(ALobbyGM::StaticClass()))
+		{
+			Profile = static_cast<ALobbyGM*>(GM)->CommanderProfile;
+		}
+
+		if (Profile && Profile->VTable && Profile->bIsModded)
+		{
+			Profile->bIsModded = false;
+			printf("[OfficialScore] Un-modded Commander Profile\n");
+		}
+	}
+
+	// 4. Patch UReadyOrNotGameInstance
+	if (World->OwningGameInstance && World->OwningGameInstance->VTable && World->OwningGameInstance->IsA(UReadyOrNotGameInstance::StaticClass()))
+	{
+		UReadyOrNotGameInstance* GI = static_cast<UReadyOrNotGameInstance*>(World->OwningGameInstance);
+		if (GI->ModdedLevelDataAssets.Num() > 0)
+		{
+			GI->ModdedLevelDataAssets.Clear();
+			printf("[OfficialScore] Cleared ModdedLevelDataAssets\n");
 		}
 	}
 }

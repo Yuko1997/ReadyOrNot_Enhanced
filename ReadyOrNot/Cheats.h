@@ -1,7 +1,12 @@
 #pragma once
+#include <atomic>
+#include <functional>
 #include <mutex>
 
 inline bool AimbotKeyDown = false;
+inline std::atomic<int32> g_ReceiveDrawHUDNameIdx{ 0 };
+inline std::atomic<bool> g_HasPendingGameThreadActions{ false };
+inline std::atomic<bool> g_HasPendingEvidence{ false };
 
 struct BulletTracer {
 	std::vector<FVector> Points;
@@ -110,6 +115,7 @@ struct CVarsstruct
 	bool ShootFromReticle = false;
 	bool SaveDebugToFile = false;
 	bool BulletTime = false;
+	bool ForceOfficialScore = false;
 } inline CVars;
 
 #include "Utils/Localization.h"
@@ -155,6 +161,12 @@ struct Cheats
 	static void PenetrateWalls();
 	static void InstaKill();
 	static void RenderESP();
+	static void CaptureESPOnGameThread();
+	static void EnsureDrawHUDNameCached();
+	static void EnqueueGameThreadAction(std::function<void()> Action);
+	static void FlushGameThreadActions();
+	static void TickPendingEvidence();
+	static void UpdateOfficialScore();
 	static void SetPlayerSpeed();
 	static void SilentAim(void* Params, bool bIsServerOnFire = false);
 	static void AddMag();

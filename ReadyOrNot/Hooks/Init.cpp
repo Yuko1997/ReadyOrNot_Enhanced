@@ -1,9 +1,11 @@
 #include "pch.h"
 #include "Engine.h"
+#include "DX12Backend.hpp"
 
 
 DXGI_SWAP_CHAIN_DESC Engine::sd = {};
 Engine::tPresent Engine::oPresent = nullptr;
+bool Engine::bD3D12 = false;
 LPVOID Engine::PresentAddr = nullptr;
 IDXGISwapChain* Engine::pSwapChain = nullptr;
 ID3D11Device* Engine::pDevice = nullptr;
@@ -28,6 +30,39 @@ bool Engine::InitImGui(HWND hwnd)
 		return false;
 	}
 
+	if (!InitImGuiCommon(hwnd))
+		return false;
+
+	if (!ImGui_ImplDX11_Init(Engine::pDevice, Engine::pContext)) {
+		std::cout << "[ERROR] ImGui_ImplDX11_Init failed\n";
+		ImGui_ImplWin32_Shutdown();
+		return false;
+	}
+
+	if (Engine::pSwapChain) { // Create render target if we have a valid swapchain
+		ID3D11Texture2D* pBackBuffer = nullptr;
+		HRESULT hr = Engine::pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&pBackBuffer);
+		if (SUCCEEDED(hr)) {
+			hr = Engine::pDevice->CreateRenderTargetView(pBackBuffer, nullptr, &Engine::pRenderTargetView);
+			if (SUCCEEDED(hr)) {
+				std::cout << "[InitImGui] Render target view created successfully\n";
+			}
+			else {
+				std::cout << "[ERROR] Failed to create render target view: " << std::hex << hr << std::endl;
+			}
+			pBackBuffer->Release();
+		}
+		else {
+			std::cout << "[ERROR] Failed to get back buffer: " << std::hex << hr << std::endl;
+		}
+	}
+
+	std::cout << "[InitImGui] ImGui initialized successfully (D3D11)\n";
+	return true;
+}
+
+bool Engine::InitImGuiCommon(HWND hwnd)
+{
 	if (!hwnd) {
 		std::cout << "[ERROR] HWND is null...\n";
 		return false;
@@ -43,14 +78,9 @@ bool Engine::InitImGui(HWND hwnd)
 		return false;
 	}
 
-	// Setup Platform/Renderer backends
+	// Setup Platform backend
 	if (!ImGui_ImplWin32_Init(hwnd)) {
 		std::cout << "[ERROR] ImGui_ImplWin32_Init failed\n";
-		return false;
-	}
-	if (!ImGui_ImplDX11_Init(Engine::pDevice, Engine::pContext)) {
-		std::cout << "[ERROR] ImGui_ImplDX11_Init failed\n";
-		ImGui_ImplWin32_Shutdown();
 		return false;
 	}
 
@@ -86,49 +116,29 @@ bool Engine::InitImGui(HWND hwnd)
 
 	io.MouseDrawCursor = true;  // Let ImGui draw the cursor
 
-	if (Engine::pSwapChain) {
-		DXGI_SWAP_CHAIN_DESC desc;
-		Engine::pSwapChain->GetDesc(&desc);
-		io.DisplaySize = ImVec2((float)desc.BufferDesc.Width, (float)desc.BufferDesc.Height);
+	if (Engine::sd.BufferDesc.Width > 0 && Engine::sd.BufferDesc.Height > 0) {
+		io.DisplaySize = ImVec2((float)Engine::sd.BufferDesc.Width, (float)Engine::sd.BufferDesc.Height);
 	}
 
 	ImGui::StyleColorsDark();
 
-	if (Engine::pSwapChain) { // Create render target if we have a valid swapchain
-		ID3D11Texture2D* pBackBuffer = nullptr;
-		HRESULT hr = Engine::pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&pBackBuffer);
-		if (SUCCEEDED(hr)) {
-			hr = Engine::pDevice->CreateRenderTargetView(pBackBuffer, nullptr, &Engine::pRenderTargetView);
-			if (SUCCEEDED(hr)) {
-				std::cout << "[InitImGui] Render target view created successfully\n";
-			}
-			else {
-				std::cout << "[ERROR] Failed to create render target view: " << std::hex << hr << std::endl;
-			}
-			pBackBuffer->Release();
-		}
-		else {
-			std::cout << "[ERROR] Failed to get back buffer: " << std::hex << hr << std::endl;
-		}
-	}
-
-	std::cout << "[InitImGui] ImGui initialized successfully\n";
 	return true;
 }
 
 // Attach Hook
 bool Engine::HookResizeBuffers()
 {
-	//if (!Engine::pSwapChain) return false;
+	if (!Engine::pSwapChain) return false;
 
 	void** vTable = *reinterpret_cast<void***>(Engine::pSwapChain);
-	Engine::oResizeBuffers = (Engine::tResizeBuffers)vTable[13]; // store original
+	if (!vTable || !vTable[13]) return false;
 
-	DWORD oldProtect;
-	VirtualProtect(&vTable[13], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect);
-	vTable[13] = (void*)&Engine::hkResizeBuffers; // replace with my hook
-	VirtualProtect(&vTable[13], sizeof(void*), oldProtect, &oldProtect);
-	return true;
+	const MH_STATUS CreateStatus = MH_CreateHook(vTable[13], (LPVOID)&Engine::hkResizeBuffers, reinterpret_cast<LPVOID*>(&Engine::oResizeBuffers));
+	if (CreateStatus != MH_OK && CreateStatus != MH_ERROR_ALREADY_CREATED)
+		return false;
+
+	const MH_STATUS EnableStatus = MH_EnableHook(vTable[13]);
+	return EnableStatus == MH_OK || EnableStatus == MH_ERROR_ENABLED;
 }
 
 bool HookPresentLocal()
@@ -178,36 +188,33 @@ bool HookPresentLocal()
 		MH_CreateHook(Engine::PresentAddr, (LPVOID)&Engine::hkPresent, reinterpret_cast<LPVOID*>(&Engine::oPresent));
 		MH_EnableHook(Engine::PresentAddr);
 
-		Engine::pSwapChain->Release();
-		if (Engine::pContext) Engine::pContext->Release();
-		if (Engine::pDevice) Engine::pDevice->Release();
+		if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
+
+		Engine::pSwapChain->Release(); Engine::pSwapChain = nullptr;
+		if (Engine::pContext) { Engine::pContext->Release(); Engine::pContext = nullptr; }
+		if (Engine::pDevice) { Engine::pDevice->Release(); Engine::pDevice = nullptr; }
 
 		return true;
 	}
 	else
 	{
+		IDXGISwapChain* dummySwapChain = nullptr;
+		ID3D11Device* dummyDevice = nullptr;
+		ID3D11DeviceContext* dummyContext = nullptr;
+
 		if (SUCCEEDED(D3D11CreateDeviceAndSwapChain(
 			nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
 			&FeatureLevelsRequested, 1, D3D11_SDK_VERSION,
-			&Engine::sd, &Engine::pSwapChain, &Engine::pDevice, &FeatureLevel, &Engine::pContext)))
+			&Engine::sd, &dummySwapChain, &dummyDevice, &FeatureLevel, &dummyContext)))
 		{
-			// void** vTable = *reinterpret_cast<void***>(Engine::pSwapChain);
-			// Present = vTable[8]
-			// ResizeBuffers = vTable[13]
-
-			void** vTable;
-
-			if (Engine::pSwapChain)
-				vTable = *reinterpret_cast<void***>(Engine::pSwapChain);
-			else
-			{
-				printf("[ERROR] pSwapChain is null after creation...\n");
-				return false;
-			}
-
-			if (!vTable)
+			void** vTable = dummySwapChain ? *reinterpret_cast<void***>(dummySwapChain) : nullptr;
+			if (!vTable || !vTable[8])
 			{
 				printf("[ERROR] Failed to get SwapChain vTable...\n");
+				if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
+				if (dummySwapChain) dummySwapChain->Release();
+				if (dummyContext) dummyContext->Release();
+				if (dummyDevice) dummyDevice->Release();
 				return false;
 			}
 
@@ -217,27 +224,22 @@ bool HookPresentLocal()
 			MH_CreateHook(Engine::PresentAddr, (LPVOID)&Engine::hkPresent, reinterpret_cast<LPVOID*>(&Engine::oPresent));
 			MH_EnableHook(Engine::PresentAddr);
 
-			//DWORD oldProtect;
-			//VirtualProtect(&vTable[8], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect);
-			//vTable[8] = (void*)&Engine::hkPresent; // replace with my hook
-			//VirtualProtect(&vTable[8], sizeof(void*), oldProtect, &oldProtect);
+			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
 
-			DestroyWindow(Engine::sd.OutputWindow);
-
-			Engine::pSwapChain->Release();
-			Engine::pContext->Release();
-			Engine::pDevice->Release();
+			dummySwapChain->Release();
+			if (dummyContext) dummyContext->Release();
+			if (dummyDevice) dummyDevice->Release();
 
 			return true;
 		}
 		else
 		{
 			printf("[ERROR] D3D11CreateDeviceAndSwapChain failed...\n");
-			if (Engine::sd.OutputWindow) DestroyWindow(Engine::sd.OutputWindow);
+			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
 
-			if (Engine::pSwapChain) Engine::pSwapChain->Release();
-			if (Engine::pContext) Engine::pContext->Release();
-			if (Engine::pDevice) Engine::pDevice->Release();
+			if (dummySwapChain) dummySwapChain->Release();
+			if (dummyContext) dummyContext->Release();
+			if (dummyDevice) dummyDevice->Release();
 
 			return false;
 		}

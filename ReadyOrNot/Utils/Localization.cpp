@@ -106,6 +106,8 @@ namespace Localization
         AddString("AUTO_WIN", "Auto Win", (const char*)u8"自动获胜");
         AddString("UNLOCK_ALL_DOORS", "Unlock All Doors", (const char*)u8"解锁所有门");
         AddString("BULLET_TIME", "Bullet Time", (const char*)u8"子弹时间");
+        AddString("FORCE_OFFICIAL_SCORE", "Official Score Patch", (const char*)u8"官方计分补丁 (绕过Mod标记)");
+        AddString("FORCE_OFFICIAL_SCORE_TOOLTIP", "Patches AScoringManager, AReadyOrNotPlayerController, UCommanderProfile, and ModdedLevelDataAssets to bypass Modded session flags. Level end screen might still show modded, but it counts as official.", (const char*)u8"修补 AScoringManager、AReadyOrNotPlayerController、UCommanderProfile 与 ModdedLevelDataAssets 以绕过 Mod 标记。结算界面可能仍显示 Modded，但会按官方成绩计分。");
         AddString("MISC", "Misc", (const char*)u8"杂项");
         AddString("SAVE_SETTINGS", "Save Settings", (const char*)u8"保存设置");
         AddString("LOAD_SETTINGS", "Load Settings", (const char*)u8"加载设置");

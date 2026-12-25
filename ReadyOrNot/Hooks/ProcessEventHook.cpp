@@ -7,19 +7,57 @@ tProcessEvent oProcessEvent = nullptr;
 extern std::atomic<bool> Cleaning;
 extern std::atomic<int> g_ProcessEventCount;
 
+namespace
+{
+	struct ProcessEventScope
+	{
+		explicit ProcessEventScope(std::atomic<int>& C) : Counter(C) { Counter.fetch_add(1); }
+		~ProcessEventScope() { Counter.fetch_sub(1); }
+		std::atomic<int>& Counter;
+	};
+}
+
 void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 {
-	g_ProcessEventCount.fetch_add(1);
+	ProcessEventScope Scope(g_ProcessEventCount);
 	static thread_local bool bInsideHook = false;
 	if (!Object || !Function || Cleaning.load() || bInsideHook || Utils::bIsLoading) {
 		if (oProcessEvent) oProcessEvent(Object, Function, Params);
-		g_ProcessEventCount.fetch_sub(1);
 		return;
 	}
 
 	bInsideHook = true;
 
 	try {
+		const bool bHasActions = g_HasPendingGameThreadActions.load(std::memory_order_acquire);
+		const bool bHasEvidence = g_HasPendingEvidence.load(std::memory_order_acquire);
+		if ((bHasActions || bHasEvidence) &&
+			(Object == GVars.PlayerController || Object == GVars.ReadyOrNotChar || Object == GVars.GameState ||
+			 Object->IsA(APlayerController::StaticClass()) || Object->IsA(AHUD::StaticClass())))
+		{
+			if (bHasActions) Cheats::FlushGameThreadActions();
+			if (bHasEvidence) Cheats::TickPendingEvidence();
+		}
+
+		if (CVars.ESP)
+		{
+			const int32 DrawHudIdx = g_ReceiveDrawHUDNameIdx.load(std::memory_order_relaxed);
+			if (DrawHudIdx != 0)
+			{
+				if (Function->Name.ComparisonIndex == DrawHudIdx && Object->IsA(AHUD::StaticClass()))
+					Cheats::CaptureESPOnGameThread();
+			}
+			else if (Object->IsA(AHUD::StaticClass()))
+			{
+				const std::string FuncName = Function->GetName();
+				if (FuncName.find("ReceiveDrawHUD") != std::string::npos)
+				{
+					g_ReceiveDrawHUDNameIdx.store(Function->Name.ComparisonIndex, std::memory_order_relaxed);
+					Cheats::CaptureESPOnGameThread();
+				}
+			}
+		}
+
 		if (CVars.Debug)
 		{
 			const std::string FuncName = Function->GetName();
@@ -74,7 +112,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 					if (Object->IsA(ABaseMagazineWeapon::StaticClass()))
 					{
 						auto* Weapon = static_cast<const ABaseMagazineWeapon*>(Object);
-						if (!Weapon || !Weapon->IsA(ABaseMagazineWeapon::StaticClass())) return;
+						if (Weapon && Weapon->IsA(ABaseMagazineWeapon::StaticClass())) {
 
 						bool IsLocalPlayerShot = (GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar) && Weapon->Owner == GVars.ReadyOrNotChar);
 
@@ -181,6 +219,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 							std::lock_guard<std::mutex> lock(TracerMutex);
 							BulletTracersList.push_back(NewTracer);
 						}
+						}
 					}
 				}
 			}
@@ -192,7 +231,6 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 
 	bInsideHook = false;
 	if (oProcessEvent) oProcessEvent(Object, Function, Params);
-	g_ProcessEventCount.fetch_sub(1);
 }
 
 bool Hooks::HookProcessEvent()

@@ -54,6 +54,8 @@ struct Utils
 {
 	static UWorld* GetWorldSafe(); // can return nullptr
 	static APlayerController* GetPlayerController(); // can return nullptr
+	static std::vector<AActor*> GetActorsSnapshot(); // cached copy, ~10 Hz, includes streaming sub-levels
+	static std::vector<AActor*> GetAllActors();
 	static unsigned ConvertImVec4toU32(ImVec4 Color);
 	static void PrintActors(const char* Exclude);
 	static FRotator VectorToRotation(const FVector& Vec);

@@ -29,26 +29,26 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset>
+    <PlatformToolset>v143</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset>
+    <PlatformToolset>v143</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset>
+    <PlatformToolset>v143</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset>
+    <PlatformToolset>v143</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -154,7 +154,11 @@
     <ClCompile Include="Hooks\EngineHooks.cpp" />
     <ClCompile Include="Hooks\Init.cpp" />
     <ClCompile Include="Hooks\ProcessEventHook.cpp" />
+    <ClCompile Include="Hooks\DX12Backend.cpp" />
     <ClCompile Include="ImGui\backends\imgui_impl_dx11.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="ImGui\backends\imgui_impl_dx12.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="ImGui\backends\imgui_impl_win32.cpp">
@@ -219,15 +223,30 @@
     <ClInclude Include="Config\ConfigManager.h" />
     <ClInclude Include="Engine.h" />
     <ClInclude Include="GUI\Menu.h" />
+    <ClInclude Include="Hooks\DX12Backend.hpp" />
     <ClInclude Include="Hooks\EngineHooks.h" />
     <ClInclude Include="pch.h" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\Basic.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\CoreUObject_classes.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\CoreUObject_parameters.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\CoreUObject_structs.hpp" />
     <ClInclude Include="ReadyOrNot_SDK\SDK\Engine_classes.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\Engine_parameters.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\Engine_structs.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\ReadyOrNot_classes.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\ReadyOrNot_parameters.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\ReadyOrNot_structs.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\PropertyFixup.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\UnrealContainers.hpp" />
+    <ClInclude Include="ReadyOrNot_SDK\SDK\UtfN.hpp" />
     <ClInclude Include="Utils\Localization.h" />
     <ClInclude Include="Utils\Utils.h" />
   </ItemGroup>
 
   <ItemGroup>
     <None Include="ImGui\misc\debuggers\imgui.natstepfilter" />
+    <None Include="ReadyOrNot_SDK\SDK\Assertions.inl" />
+    <None Include="ReadyOrNot_SDK\SDK\NameCollisions.inl" />
   </ItemGroup>
   <ItemGroup>
     <Natvis Include="ImGui\misc\debuggers\imgui.natvis" />

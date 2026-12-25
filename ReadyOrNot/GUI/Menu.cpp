@@ -3,8 +3,8 @@
 #include "Config/ConfigManager.h"
 
 #define MAJORVERSION 2
-#define MINORVERSION 4
-#define PATCHVERSION 3
+#define MINORVERSION 5
+#define PATCHVERSION 0
 
 namespace GUI
 {
@@ -161,43 +161,46 @@ void GUI::RenderMenu()
 		if (ImGui::BeginTabItem(Localization::T("WORLD")))
 		{
 			if (ImGui::Button(Localization::T("KILL_ALL_SUSPECTS")))
-				Cheats::KillAll(ETeam::TEAM_SUSPECT);
+				Cheats::EnqueueGameThreadAction([]() { Cheats::KillAll(ETeam::TEAM_SUSPECT); });
 
 			ImGui::SameLine();
 
 			if (ImGui::Button(Localization::T("SURRENDER_ALL_SUSPECTS")))
-				Cheats::SurrenderAll(ETeam::TEAM_SUSPECT);
+				Cheats::EnqueueGameThreadAction([]() { Cheats::SurrenderAll(ETeam::TEAM_SUSPECT); });
 
 			ImGui::SameLine();
 
 			if (ImGui::Button(Localization::T("ARREST_ALL_SUSPECTS")))
-				Cheats::ArrestAll(ETeam::TEAM_SUSPECT);
+				Cheats::EnqueueGameThreadAction([]() { Cheats::ArrestAll(ETeam::TEAM_SUSPECT); });
 			HostOnlyTooltip();
 
 			if (ImGui::Button(Localization::T("KILL_ALL_CIVILIANS")))
-				Cheats::KillAll(ETeam::TEAM_CIVILIAN);
+				Cheats::EnqueueGameThreadAction([]() { Cheats::KillAll(ETeam::TEAM_CIVILIAN); });
 
 			ImGui::SameLine();
 
 			if (ImGui::Button(Localization::T("SURRENDER_ALL_CIVILIANS")))
-				Cheats::SurrenderAll(ETeam::TEAM_CIVILIAN);
+				Cheats::EnqueueGameThreadAction([]() { Cheats::SurrenderAll(ETeam::TEAM_CIVILIAN); });
 
 			ImGui::SameLine();
 
 			if (ImGui::Button(Localization::T("ARREST_ALL_CIVILIANS")))
-				Cheats::ArrestAll(ETeam::TEAM_CIVILIAN);
+				Cheats::EnqueueGameThreadAction([]() { Cheats::ArrestAll(ETeam::TEAM_CIVILIAN); });
 			HostOnlyTooltip();
 
 			if (ImGui::Button(Localization::T("COLLECT_ALL_EVIDENCE")))
-				Cheats::GetAllEvidence();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::GetAllEvidence(); });
 
 			if (ImGui::Button(Localization::T("AUTO_WIN")))
-				Cheats::AutoWin();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::AutoWin(); });
 
 			if (ImGui::Button(Localization::T("UNLOCK_ALL_DOORS")))
-				Cheats::UnlockDoors();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::UnlockDoors(); });
 
 			ImGui::Checkbox(Localization::T("BULLET_TIME"), &CVars.BulletTime);
+
+			ImGui::Checkbox(Localization::T("FORCE_OFFICIAL_SCORE"), &CVars.ForceOfficialScore);
+			AddDefaultTooltip(Localization::T("FORCE_OFFICIAL_SCORE_TOOLTIP"));
 
 			ImGui::EndTabItem();
 		}

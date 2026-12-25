@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Engine.h"
+#include "DX12Backend.hpp"
 #include "GUI/Menu.h"
 #include "Config/ConfigManager.h"
 
@@ -8,6 +9,7 @@ extern int Frames;
 extern bool SettingsLoaded;
 extern bool menu_key_pressed;
 extern std::atomic<int> g_PresentCount;
+extern std::atomic<int> g_ResizeCount;
 extern std::atomic<int> g_WndProcCount;
 extern std::atomic<int> g_ProcessEventCount;
 extern std::atomic<bool> Cleaning;
@@ -17,8 +19,191 @@ extern HWND g_hWnd;
 
 extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+namespace
+{
+	double QpcSeconds()
+	{
+		static double Frequency = 0.0;
+		if (Frequency == 0.0)
+		{
+			LARGE_INTEGER F;
+			QueryPerformanceFrequency(&F);
+			Frequency = static_cast<double>(F.QuadPart);
+		}
+
+		LARGE_INTEGER C;
+		QueryPerformanceCounter(&C);
+		return static_cast<double>(C.QuadPart) / Frequency;
+	}
+	struct AtomicScope
+	{
+		std::atomic<int>& Counter;
+		explicit AtomicScope(std::atomic<int>& c) : Counter(c) { Counter.fetch_add(1); }
+		~AtomicScope() { Counter.fetch_sub(1); }
+	};
+
+	struct FrameTiming
+	{
+		double T1 = 0.0;
+		double T2 = 0.0;
+		double T3 = 0.0;
+		double Esp = 0.0;
+	};
+
+	void RunFrameCheats(int TraceFrame, bool bTrace, bool bPaused, FrameTiming& Timing)
+	{
+		if (bPaused)
+			return;
+
+		const int AimbotKeyValue = static_cast<int>(AimbotSettings.AimbotKey);
+		const bool bAimbotKeyValid = AimbotKeyValue > static_cast<int>(ImGuiKey_None) && AimbotKeyValue < static_cast<int>(ImGuiKey_NamedKey_END);
+		AimbotKeyDown = bAimbotKeyValid ? ImGui::IsKeyDown(AimbotSettings.AimbotKey) : true;
+
+		if (CVars.RenderOptions) Cheats::RenderEnabledOptions();
+		if (CVars.ListPlayers) Cheats::ListPlayers();
+
+		if (GVars.World && GVars.World->K2_GetWorldSettings())
+			GVars.World->K2_GetWorldSettings()->TimeDilation = CVars.BulletTime ? 0.3f : 1.0f;
+
+		if (CVars.ESP)
+		{
+			const double EspStart = QpcSeconds();
+			Cheats::RenderESP();
+			Timing.Esp = QpcSeconds() - EspStart;
+			if (bTrace) DX12::Log("[frame %d] esp done", TraceFrame);
+		}
+
+		if (CVars.SilentAim && GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			if (SilentAimSettings.DrawFOV)
+				Utils::DrawFOV(SilentAimSettings.MaxFOV, SilentAimSettings.FOVThickness);
+
+			if (SilentAimSettings.DrawArrow)
+			{
+				AActor* TargetActor = Utils::GetBestTarget(GVars.PlayerController, SilentAimSettings.TargetCivilians, SilentAimSettings.TargetArrested, SilentAimSettings.TargetSurrendered, SilentAimSettings.TargetDead, SilentAimSettings.MaxFOV, SilentAimSettings.RequiresLOS, TextVars.SilentAimBone, SilentAimSettings.TargetAll, SilentAimSettings.ExcludeTargetSuspects);
+
+				if (TargetActor && Utils::IsValidActor(TargetActor))
+				{
+					AReadyOrNotCharacter* TargetChar = reinterpret_cast<AReadyOrNotCharacter*>(TargetActor);
+					if (TargetChar->Mesh)
+					{
+						std::wstring WideString = UtfN::StringToWString(TextVars.SilentAimBone);
+						FName BoneName = UKismetStringLibrary::Conv_StringToName(WideString.c_str());
+						FVector TargetLocation = TargetChar->Mesh->GetBoneTransform(BoneName, ERelativeTransformSpace::RTS_World).Translation;
+
+						Utils::DrawSnapLine(TargetLocation, SilentAimSettings.ArrowThickness);
+					}
+				}
+			}
+		}
+
+		if (CVars.Reticle) Cheats::DrawReticle();
+		if (CVars.Aimbot) Cheats::Aimbot();
+		if (CVars.TriggerBot) Cheats::TriggerBot();
+		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
+		if (CVars.InfAmmo) Cheats::ToggleInfAmmo();
+	}
+
+	void RunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
+	{
+		OutSkipRender = false;
+
+		GVars.AutoSetVariables();
+		if (GVars.World && GVars.World->VTable)
+		{
+			Cheats::EnsureDrawHUDNameCached();
+			if (CVars.ForceOfficialScore)
+				Cheats::UpdateOfficialScore();
+		}
+		Timing.T1 = QpcSeconds();
+
+		static UWorld* LastWorld = nullptr;
+		static bool LastLoading = false;
+		static UWorld* GraceWorld = nullptr;
+		static int GraceFramesLeft = 0;
+		static bool GraceInitialized = false;
+
+		if (Engine::bD3D12)
+		{
+			if (GVars.World != LastWorld)
+			{
+				DX12::Log("[frame %d] world=%p persistent=%p gamestate=%p", TraceFrame, (void*)GVars.World, (void*)GVars.Level, (void*)GVars.GameState);
+				LastWorld = GVars.World;
+			}
+
+			if (Utils::bIsLoading != LastLoading)
+			{
+				DX12::Log("[frame %d] loading=%d", TraceFrame, (int)Utils::bIsLoading);
+				LastLoading = Utils::bIsLoading;
+			}
+
+			if (!GraceInitialized)
+			{
+				GraceWorld = GVars.World;
+				GraceInitialized = true;
+			}
+			else if (GVars.World != GraceWorld)
+			{
+				DX12::Log("[frame %d] world changed (%p -> %p), overlay paused for 120 frames", TraceFrame, (void*)GraceWorld, (void*)GVars.World);
+				GraceWorld = GVars.World;
+				GraceFramesLeft = 120;
+			}
+
+			if (!GVars.World || !GVars.Level || GraceFramesLeft > 0)
+			{
+				if (GraceFramesLeft > 0) GraceFramesLeft--;
+				OutSkipRender = true;
+				Timing.T2 = Timing.T1;
+				Timing.T3 = Timing.T1;
+				return;
+			}
+		}
+
+		GUI::RenderMenu();
+		Timing.T2 = QpcSeconds();
+		if (bTrace) DX12::Log("[frame %d] menu done", TraceFrame);
+
+		RunFrameCheats(TraceFrame, bTrace, Utils::bIsLoading, Timing);
+
+		if (GUI::TriggerBotKey != ImGuiKey_None && ImGui::IsKeyPressed(GUI::TriggerBotKey, false))
+			CVars.TriggerBot = !CVars.TriggerBot;
+
+		if (GUI::ESPKey != ImGuiKey_None && ImGui::IsKeyPressed(GUI::ESPKey, false))
+			CVars.ESP = !CVars.ESP;
+
+		Timing.T3 = QpcSeconds();
+		if (bTrace) DX12::Log("[frame %d] cheats done", TraceFrame);
+	}
+
+	void RunFrameLogicCppCatch(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
+	{
+		try
+		{
+			RunFrameLogic(TraceFrame, bTrace, OutSkipRender, Timing);
+		}
+		catch (...)
+		{
+			DX12::Log("[frame %d] C++ exception in frame logic", TraceFrame);
+			OutSkipRender = true;
+		}
+	}
+
+	void SafeRunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
+	{
+		__try
+		{
+			RunFrameLogicCppCatch(TraceFrame, bTrace, OutSkipRender, Timing);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] frame logic exception 0x%08X", GetExceptionCode());
+			OutSkipRender = true;
+		}
+	}
+}
+
 LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-	g_WndProcCount.fetch_add(1);
+	AtomicScope Scope(g_WndProcCount);
 
 	if (!Cleaning.load())
 	{
@@ -43,13 +228,13 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
 		}
 	}
 
-	LRESULT result = CallWindowProc(oWndProc, hWnd, uMsg, wParam, lParam);
-	g_WndProcCount.fetch_sub(1);
-	return result;
+	return CallWindowProc(oWndProc, hWnd, uMsg, wParam, lParam);
 }
 
 HRESULT __stdcall Engine::hkResizeBuffers(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags)
 {
+	AtomicScope Scope(g_ResizeCount);
+
 	if (Cleaning.load())
 		return Engine::oResizeBuffers(pSwapChain, BufferCount, Width, Height, NewFormat, SwapChainFlags);
 
@@ -59,6 +244,21 @@ HRESULT __stdcall Engine::hkResizeBuffers(IDXGISwapChain* pSwapChain, UINT Buffe
 	int timeout = 1000; // 1 second max
 	while (g_PresentCount.load() > 0 && timeout-- > 0)
 		Sleep(1); 
+
+	if (Engine::bD3D12)
+	{
+		DX12::ResizeBegin();
+		const HRESULT hr12 = Engine::oResizeBuffers(pSwapChain, BufferCount, Width, Height, NewFormat, SwapChainFlags);
+		if (SUCCEEDED(hr12))
+		{
+			pSwapChain->GetDesc(&Engine::sd);
+			DX12::ResizeEnd(pSwapChain);
+			if (ImGui::GetCurrentContext())
+				ImGui::GetIO().DisplaySize = ImVec2((float)Width, (float)Height);
+		}
+		Resizing.store(false);
+		return hr12;
+	}
 
 	if (Engine::pRenderTargetView) {
 		Engine::pRenderTargetView->Release();
@@ -93,71 +293,86 @@ HRESULT __stdcall Engine::hkResizeBuffers(IDXGISwapChain* pSwapChain, UINT Buffe
 
 static void UnhookResizeBuffers()
 {
-	if (!Engine::pSwapChain) return;
-
-	void** vTable = *reinterpret_cast<void***>(Engine::pSwapChain);
-	if (vTable && Engine::oResizeBuffers)
-	{
-		DWORD oldProtect;
-		VirtualProtect(&vTable[13], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect);
-		vTable[13] = (void*)Engine::oResizeBuffers;
-		VirtualProtect(&vTable[13], sizeof(void*), oldProtect, &oldProtect);
-	}
+	// ResizeBuffers is hooked via MinHook; MH_DisableHook(MH_ALL_HOOKS) restores it.
 }
 
 HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval, UINT Flags)
 {
+	AtomicScope PresentScope(g_PresentCount);
+
 	if (Cleaning.load())
 		return Engine::oPresent(SwapChain, SyncInterval, Flags);
 
 	if (Resizing.load())
 		return Engine::oPresent(SwapChain, SyncInterval, Flags);
 
-	g_PresentCount.fetch_add(1);
-
 	// Recursive protection
 	static std::atomic<bool> inside_present{ false };
 	if (inside_present.exchange(true))
-	{
-		HRESULT hr = Engine::oPresent(SwapChain, SyncInterval, Flags);
-		g_PresentCount.fetch_sub(1);
-		return hr;
-	}
+		return Engine::oPresent(SwapChain, SyncInterval, Flags);
 
 	if (!init)
 	{
-		if (SUCCEEDED(SwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&Engine::pDevice)))
-		{
-			Engine::pSwapChain = SwapChain;
-			SwapChain->GetDesc(&Engine::sd);
-			HWND hwnd = Engine::sd.OutputWindow;
+		static bool platformReady = false;
 
+		SwapChain->GetDesc(&Engine::sd);
+		HWND hwnd = Engine::sd.OutputWindow;
+
+		ID3D11Device* Device11 = nullptr;
+		const bool bD3D11 = SUCCEEDED(SwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&Device11)) && Device11 != nullptr;
+
+		static bool FirstPresentLogged = false;
+		if (!FirstPresentLogged)
+		{
+			FirstPresentLogged = true;
+			DX12::Log("[Init] first hkPresent SwapChain=%p hwnd=%p bD3D11=%d", (void*)SwapChain, (void*)hwnd, (int)bD3D11);
+		}
+
+		if (bD3D11)
+		{
+			Engine::pDevice = Device11;
+			Engine::pSwapChain = SwapChain;
 			Engine::pDevice->GetImmediateContext(&Engine::pContext);
 			Engine::HookResizeBuffers();
-			Engine::InitImGui(hwnd);
 
-			if (hwnd) {
-				g_hWnd = hwnd;
-				oWndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
+			if (Engine::InitImGui(hwnd))
+			{
+				Engine::bD3D12 = false;
+				if (hwnd) {
+					g_hWnd = hwnd;
+					oWndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
+				}
+				init = true;
+			}
+		}
+		else
+		{
+			if (!platformReady)
+			{
+				platformReady = Engine::InitImGuiCommon(hwnd);
+				DX12::Log("[Init] InitImGuiCommon result=%d", (int)platformReady);
 			}
 
-			init = true;
+			if (platformReady && DX12::SafeInit(hwnd, SwapChain))
+			{
+				Engine::bD3D12 = true;
+				Engine::pSwapChain = SwapChain;
+				Engine::HookResizeBuffers();
+
+				if (hwnd) {
+					g_hWnd = hwnd;
+					oWndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
+				}
+				init = true;
+			}
 		}
 	}
 
-	if (!init || !ImGui::GetCurrentContext() || !Engine::pRenderTargetView) {
-		inside_present.store(false);
-		HRESULT hr = Engine::oPresent(SwapChain, SyncInterval, Flags);
-		g_PresentCount.fetch_sub(1);
-		return hr;
-	}
+	const bool bBackendReady = Engine::bD3D12 ? DX12::IsActive() : (Engine::pRenderTargetView != nullptr);
 
-	// Safe guard: Ensure World and Engine are fully ready before updating GVars
-	if (!Engine::pDevice || !Engine::pContext || !Engine::pRenderTargetView) {
+	if (!init || !ImGui::GetCurrentContext() || !bBackendReady) {
 		inside_present.store(false);
-		HRESULT hr = Engine::oPresent(SwapChain, SyncInterval, Flags);
-		g_PresentCount.fetch_sub(1);
-		return hr;
+		return Engine::oPresent(SwapChain, SyncInterval, Flags);
 	}
 
 	// Update display size
@@ -171,89 +386,87 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 	{
 		GUI::ShowMenu = !GUI::ShowMenu;
 		ImGui::GetIO().MouseDrawCursor = GUI::ShowMenu;
+
+		if (!GUI::ShowMenu && MiscSettings.ShouldAutoSave && SettingsLoaded)
+			ConfigManager::SaveSettings();
 	}
 	insert_was_down = insert_is_down;
 
-	if (Frames > 0 && Frames % 600 == 0 && MiscSettings.ShouldAutoSave && SettingsLoaded)
+	if (Frames > 0 && Frames % 3000 == 0 && MiscSettings.ShouldAutoSave && SettingsLoaded)
 	{
 		ConfigManager::SaveSettings();
 	}
 	Frames++;
 
-	ImGui_ImplDX11_NewFrame();
+	if (Engine::bD3D12) DX12::NewFrame();
+	else ImGui_ImplDX11_NewFrame();
 	ImGui_ImplWin32_NewFrame();
 	ImGui::NewFrame();
 
-	try {
-		// Update GVars inside try-catch for safety
-		GVars.AutoSetVariables();
+	static int TraceFrame = 0;
+	const bool bTrace = Engine::bD3D12 && (TraceFrame < 8 || TraceFrame % 120 == 0);
+	if (bTrace) DX12::Log("[frame %d] frame begin", TraceFrame);
 
-		GUI::RenderMenu();
-		
-		if (Utils::bIsLoading) {
-			// Skip all cheat logic during loading to prevent freezes
-		}
-		else 
-		{
-			AimbotKeyDown = (AimbotSettings.AimbotKey != ImGuiKey_None) ? ImGui::IsKeyDown(AimbotSettings.AimbotKey) : true;
+	const double PerfT0 = QpcSeconds();
+	FrameTiming Timing{ PerfT0, PerfT0, PerfT0, 0.0 };
+	bool bSkipRender = false;
 
-			if (CVars.RenderOptions) Cheats::RenderEnabledOptions();
-			if (CVars.ListPlayers) Cheats::ListPlayers();
+	SafeRunFrameLogic(TraceFrame, bTrace, bSkipRender, Timing);
 
-			if (GVars.World && GVars.World->K2_GetWorldSettings())
-				GVars.World->K2_GetWorldSettings()->TimeDilation = CVars.BulletTime ? 0.3f : 1.0f;
+	const double PerfT1 = Timing.T1;
+	const double PerfT2 = Timing.T2;
+	const double PerfT3 = Timing.T3;
+	const double PerfEsp = Timing.Esp;
 
-			if (CVars.ESP) Cheats::RenderESP();
-			
-			if (CVars.SilentAim && GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
-			{
-				if (SilentAimSettings.DrawFOV)
-					Utils::DrawFOV(SilentAimSettings.MaxFOV, SilentAimSettings.FOVThickness);
-
-				if (SilentAimSettings.DrawArrow)
-				{
-					AActor* TargetActor = Utils::GetBestTarget(GVars.PlayerController, SilentAimSettings.TargetCivilians, SilentAimSettings.TargetArrested, SilentAimSettings.TargetSurrendered, SilentAimSettings.TargetDead, SilentAimSettings.MaxFOV, SilentAimSettings.RequiresLOS, TextVars.SilentAimBone, SilentAimSettings.TargetAll, SilentAimSettings.ExcludeTargetSuspects);
-
-					if (TargetActor && Utils::IsValidActor(TargetActor))
-					{
-						AReadyOrNotCharacter* TargetChar = reinterpret_cast<AReadyOrNotCharacter*>(TargetActor);
-						if (TargetChar->Mesh)
-						{
-							std::wstring WideString = UtfN::StringToWString(TextVars.SilentAimBone);
-							FName BoneName = UKismetStringLibrary::Conv_StringToName(WideString.c_str());
-							FVector TargetLocation = TargetChar->Mesh->GetBoneTransform(BoneName, ERelativeTransformSpace::RTS_World).Translation;
-
-							Utils::DrawSnapLine(TargetLocation, SilentAimSettings.ArrowThickness);
-						}
-					}
-				}
-			}
-
-			if (CVars.Reticle) Cheats::DrawReticle();
-			if (CVars.Aimbot) Cheats::Aimbot();
-			if (CVars.TriggerBot) Cheats::TriggerBot();
-			if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
-			if (CVars.InfAmmo) Cheats::ToggleInfAmmo();
-		}
-
-		if (GUI::TriggerBotKey != ImGuiKey_None && ImGui::IsKeyPressed(GUI::TriggerBotKey, false))
-			CVars.TriggerBot = !CVars.TriggerBot;
-
-		if (GUI::ESPKey != ImGuiKey_None && ImGui::IsKeyPressed(GUI::ESPKey, false))
-			CVars.ESP = !CVars.ESP;
-
-	} catch (...) {}
+	if (bSkipRender)
+	{
+		ImGui::EndFrame();
+		inside_present.store(false);
+		return Engine::oPresent(SwapChain, SyncInterval, Flags);
+	}
 
 	ImGui::Render();
+	const double PerfT4 = QpcSeconds();
+	if (bTrace) DX12::Log("[frame %d] draw data=%p", TraceFrame, (void*)ImGui::GetDrawData());
 
-	if (Engine::pRenderTargetView) {
+	if (Engine::bD3D12) {
+		DX12::SafeRender(SwapChain);
+		if (bTrace) DX12::Log("[frame %d] rendered", TraceFrame);
+	}
+	else if (Engine::pRenderTargetView) {
 		Engine::pContext->OMSetRenderTargets(1, &Engine::pRenderTargetView, nullptr);
 		ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+	}
+	const double PerfT5 = QpcSeconds();
+
+	{
+		static double Acc[6] = {};
+		static int PerfFrames = 0;
+
+		Acc[0] += PerfT1 - PerfT0;
+		Acc[1] += PerfT2 - PerfT1;
+		Acc[2] += PerfEsp;
+		Acc[3] += (PerfT3 - PerfT2) - PerfEsp;
+		Acc[4] += PerfT4 - PerfT3;
+		Acc[5] += PerfT5 - PerfT4;
+
+		if (++PerfFrames >= 300)
+		{
+			const double Scale = 1000.0 / PerfFrames;
+			DX12::Log("[perf] vars=%.2fms menu=%.2fms esp=%.2fms cheats=%.2fms imgui=%.2fms submit=%.2fms total=%.2fms actors=%zu",
+				Acc[0] * Scale, Acc[1] * Scale, Acc[2] * Scale, Acc[3] * Scale, Acc[4] * Scale, Acc[5] * Scale,
+				(Acc[0] + Acc[1] + Acc[2] + Acc[3] + Acc[4] + Acc[5]) * Scale,
+				Utils::GetActorsSnapshot().size());
+
+			for (double& Value : Acc) Value = 0.0;
+			PerfFrames = 0;
+		}
 	}
 	
 	inside_present.store(false);
 	HRESULT hr = Engine::oPresent(SwapChain, SyncInterval, Flags);
-	g_PresentCount.fetch_sub(1);
+	if (bTrace) DX12::Log("[frame %d] present hr=0x%08X", TraceFrame, (unsigned)hr);
+	TraceFrame++;
 	return hr;
 }
 
@@ -261,6 +474,7 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 
 static void Cleanup(HMODULE hModule)
 {
+	DX12::Log("[Cleanup] start");
 	Cleaning.store(true);
 
 	ConfigManager::SaveSettings();
@@ -273,30 +487,40 @@ static void Cleanup(HMODULE hModule)
 	CVars.SpeedEnabled = false;
 	CVars.GodMode = false;
 	CVars.InfAmmo = false;
+	CVars.ForceOfficialScore = false;
 
-	if (GVars.World && GVars.World->K2_GetWorldSettings())
+	if (!Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
 		GVars.World->K2_GetWorldSettings()->TimeDilation = 1.0f;
 
-	// Restore Hooks first
+	// Restore WndProc first
 	if (oWndProc && g_hWnd) {
 		SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
+		oWndProc = nullptr;
+		g_hWnd = nullptr;
 	}
 
 	UnhookResizeBuffers();
-	
+
+	// Disable hooks first while keeping trampolines valid until every thread leaves them.
 	MH_DisableHook(MH_ALL_HOOKS);
+
+	for (int attempt = 0; attempt < 2; attempt++)
+	{
+		int timeout = 120;
+		while ((g_PresentCount.load() != 0 || g_ResizeCount.load() != 0 || g_WndProcCount.load() != 0 || g_ProcessEventCount.load() != 0 || DX12::InFlightCommandLists() != 0) && timeout-- > 0)
+			Sleep(25);
+		Sleep(250);
+	}
+
+	MH_RemoveHook(MH_ALL_HOOKS);
 	MH_Uninitialize();
 
-	// Wait for all hook threads to exit with timeout
-	int timeout = 200; // 10 seconds max (ProcessEvent is frequent)
-	while ((g_PresentCount.load() != 0 || g_WndProcCount.load() != 0 || g_ProcessEventCount.load() != 0) && timeout-- > 0)
-		Sleep(50);
-
-	ImGui_ImplDX11_Shutdown();
-    if (ImGui::GetCurrentContext()) {
-	    ImGui_ImplWin32_Shutdown();
-	    ImGui::DestroyContext();
-    }
+	if (Engine::bD3D12) DX12::Shutdown();
+	else if (ImGui::GetCurrentContext()) ImGui_ImplDX11_Shutdown();
+	if (ImGui::GetCurrentContext()) {
+		ImGui_ImplWin32_Shutdown();
+		ImGui::DestroyContext();
+	}
 
 	if (Engine::pRenderTargetView) {
 		Engine::pRenderTargetView->Release();
@@ -306,7 +530,12 @@ static void Cleanup(HMODULE hModule)
 	std::cout << "Cleaning up...\n";
 
 	// Clean up console
+	FILE* NullStream = nullptr;
+	freopen_s(&NullStream, "NUL", "w", stdout);
 	FreeConsole();
+
+	DX12::Log("[Cleanup] unloading module");
+	Sleep(150);
 	FreeLibraryAndExitThread(hModule, 0);
 }
 
@@ -317,6 +546,12 @@ DWORD MainThread(HMODULE hModule)
 	freopen_s(&Dummy, "CONOUT$", "w", stdout);
 
 	std::cout << "Cheat Injecting...\n";
+	DX12::Log("[Init] MainThread start");
+
+	Localization::Initialize();
+	ConfigManager::LoadSettings();
+	MiscSettings.CurrentLanguage = Localization::CurrentLanguage;
+	DX12::Log("[Init] ConfigManager::LoadSettings done");
 
 	extern std::atomic<HMODULE> g_hModule;
 	g_hModule.store(hModule);
@@ -329,11 +564,13 @@ DWORD MainThread(HMODULE hModule)
 		printf("Waiting for game to load...\n");
 		Sleep(100);
 	}
+	DX12::Log("[Init] GEngine wait done (attempts=%d engine=%p)", Attempts, (void*)UEngine::GetEngine());
 
 	MH_STATUS Status = MH_Initialize();
 	if (Status != MH_OK)
 	{
 		printf("[ERROR] MinHook failed to init: %d", Status);
+		DX12::Log("[Init] MH_Initialize failed: %d", (int)Status);
 		Cleaning.store(true);
 		Cleanup(hModule);
 	}
@@ -343,21 +580,22 @@ DWORD MainThread(HMODULE hModule)
 	if (!Engine::HookPresent())
 	{
 		printf("[ERROR] Failed to initialize engine hooks.\n");
+		DX12::Log("[Init] Engine::HookPresent failed");
 		Cleaning.store(true);
 		Cleanup(hModule);
 	}
 	else
+	{
 		printf("Engine hooks initialized successfully.\n");
+		DX12::Log("[Init] Engine::HookPresent ok (PresentAddr=%p)", Engine::PresentAddr);
+	}
 
 	Sleep(1000); // Wait a second to ensure everything is loaded	
 
 	std::cout << "Cheat Injected\n";
 
-	Localization::Initialize();
-	MiscSettings.CurrentLanguage = Localization::CurrentLanguage;
-	ConfigManager::LoadSettings();
-
-	Hooks::HookProcessEvent();
+	const bool bPeHooked = Hooks::HookProcessEvent();
+	DX12::Log("[Init] Hooks::HookProcessEvent result=%d", (int)bPeHooked);
 
 	while (!Cleaning.load())
 		Sleep(100);

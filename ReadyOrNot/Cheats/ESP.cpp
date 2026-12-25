@@ -103,292 +103,451 @@ BonePair CivilianSkeletonBones[] = {
     {100, 103}, // calf_RI -> foot_RI
 };
 
-bool IsSuspect = false;
-bool IsSwat = false;
-bool IsPlayer = false;
-int32 ViewportX = 0.0f;
-int32 ViewportY = 0.0f;
+namespace
+{
+	struct EspLine
+	{
+		ImVec2 A;
+		ImVec2 B;
+		ImU32 Color;
+		float Thickness;
+	};
 
-auto RenderColor = IM_COL32(255, 255, 255, 255);
+	struct EspRect
+	{
+		ImVec2 Min;
+		ImVec2 Max;
+		ImU32 Color;
+		float Thickness;
+	};
+
+	struct EspCircle
+	{
+		ImVec2 Center;
+		float Radius;
+		ImU32 Color;
+	};
+
+	struct EspText
+	{
+		ImVec2 Pos;
+		ImU32 Color;
+		std::string Text;
+	};
+
+	struct EspFrameSnapshot
+	{
+		std::vector<EspLine> Lines;
+		std::vector<EspRect> Rects;
+		std::vector<EspCircle> Circles;
+		std::vector<EspText> Texts;
+		uint64_t TimestampMs = 0;
+
+		void Clear()
+		{
+			Lines.clear();
+			Rects.clear();
+			Circles.clear();
+			Texts.clear();
+			TimestampMs = 0;
+		}
+	};
+
+	std::mutex g_EspSnapshotMutex;
+	EspFrameSnapshot g_EspSnapshot;
+
+	void BuildEspSnapshot(EspFrameSnapshot& Out, bool bOnGameThread)
+	{
+		Out.Clear();
+
+		if (!CVars.ESP || Utils::bIsLoading) return;
+		UWorld* World = GVars.World;
+		APlayerController* PC = GVars.PlayerController;
+		if (!World || !World->VTable || !PC || !GVars.Level || !GVars.GameState) return;
+
+		int32 ViewportX = 0;
+		int32 ViewportY = 0;
+		PC->GetViewportSize(&ViewportX, &ViewportY);
+
+		const float ScaleX = (ViewportX > 0 && GVars.ScreenSize.x > 0.0f) ? (GVars.ScreenSize.x / static_cast<float>(ViewportX)) : 1.0f;
+		const float ScaleY = (ViewportY > 0 && GVars.ScreenSize.y > 0.0f) ? (GVars.ScreenSize.y / static_cast<float>(ViewportY)) : 1.0f;
+
+		auto ProjectToImGui = [&](const FVector& WorldPos, ImVec2& OutScreen, bool bRequireInBounds) -> bool
+		{
+			FVector2D Screen;
+			if (!PC->ProjectWorldLocationToScreen(WorldPos, &Screen, true))
+				return false;
+
+			if (bRequireInBounds)
+			{
+				if (Screen.X == 0.0 && Screen.Y == 0.0)
+					return false;
+				if (ViewportX > 0 && ViewportY > 0 && (Screen.X < 0.0 || Screen.Y < 0.0 || Screen.X > ViewportX || Screen.Y > ViewportY))
+					return false;
+			}
+
+			OutScreen = ImVec2(static_cast<float>(Screen.X) * ScaleX, static_cast<float>(Screen.Y) * ScaleY);
+			return true;
+		};
+
+		if (ESPSettings.ShowObjectives)
+		{
+			TArray<AReportableActor*> AllReportableActors = GVars.GameState->AllReportableActors;
+			for (AReportableActor* ReportableActor : AllReportableActors)
+			{
+				if (!ReportableActor || !Utils::IsValidActor(ReportableActor)) continue;
+
+				ImVec2 ObjectiveScreen;
+				if (ProjectToImGui(ReportableActor->K2_GetActorLocation(), ObjectiveScreen, false))
+				{
+					const ImU32 ObjectiveColor = Utils::IsObjectiveCompletedForActor(ReportableActor)
+						? Utils::ConvertImVec4toU32(ESPSettings.ObjectiveCompletedColor)
+						: Utils::ConvertImVec4toU32(ESPSettings.ObjectiveActiveColor);
+					Out.Circles.push_back({ ObjectiveScreen, 5.0f, ObjectiveColor });
+					Out.Texts.push_back({ ImVec2(ObjectiveScreen.x + 8.0f, ObjectiveScreen.y - 7.0f), ObjectiveColor, ReportableActor->ReportableName.ToString() });
+				}
+			}
+		}
+
+		const std::vector<AActor*> ActorsSafe = Utils::GetActorsSnapshot();
+		const bool bHasPov = (GVars.POV != nullptr);
+		const FVector PovLoc = bHasPov ? GVars.POV->Location : FVector{};
+
+		for (AActor* Actor : ActorsSafe)
+		{
+			if (!Actor || !Utils::IsValidActor(Actor)) continue;
+
+			if (ESPSettings.ShowTraps && Actor->IsA(ATrapActor::StaticClass()))
+			{
+				ImVec2 TrapScreen;
+				if (ProjectToImGui(Actor->K2_GetActorLocation(), TrapScreen, false))
+				{
+					const ATrapActor* Trap = static_cast<const ATrapActor*>(Actor);
+					const bool bTrapLive = Trap->TrapStatus == ETrapState::TS_Live;
+					const ImU32 TrapColor = bTrapLive ? Colors::Red : Colors::Gray;
+
+					const char* TrapTypeName = Localization::T("UNKNOWN_TRAP");
+					if (Trap->TrapType == ETrapType::Explosive)
+						TrapTypeName = Localization::T("EXPLOSIVE_TRAP");
+					else if (Trap->TrapType == ETrapType::Flashbang)
+						TrapTypeName = Localization::T("FLASHBANG_TRAP");
+					else if (Trap->TrapType == ETrapType::Alarm)
+						TrapTypeName = Localization::T("ALARM_TRAP");
+
+					Out.Circles.push_back({ TrapScreen, 3.0f, TrapColor });
+					Out.Texts.push_back({ ImVec2(TrapScreen.x + 5.0f, TrapScreen.y - 5.0f), TrapColor, TrapTypeName });
+				}
+				continue;
+			}
+
+			AReadyOrNotCharacter* TargetActor = nullptr;
+			bool bIsSuspect = false;
+			bool bIsSwat = false;
+			bool bIsPlayer = false;
+
+			if (Actor->IsA(ASuspectCharacter::StaticClass()) || Actor->IsA(ACivilianCharacter::StaticClass()))
+			{
+				TargetActor = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
+				bIsSwat = false;
+				bIsPlayer = false;
+			}
+			else if (Actor->IsA(APlayerCharacter::StaticClass()))
+			{
+				TargetActor = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
+				bIsSuspect = false;
+				bIsSwat = true;
+				bIsPlayer = true;
+			}
+			else if (ESPSettings.ShowTeam && Actor->IsA(ASWATCharacter::StaticClass()))
+			{
+				TargetActor = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
+				bIsSuspect = false;
+				bIsSwat = true;
+				bIsPlayer = false;
+			}
+			else
+			{
+				continue;
+			}
+
+			if (!TargetActor) continue;
+			if (GVars.ReadyOrNotChar && GVars.ReadyOrNotChar == TargetActor) continue;
+
+			if (!bIsSwat && TargetActor->IsSuspect())
+				bIsSuspect = true;
+
+			ImU32 RenderColor = bIsSuspect
+				? Utils::ConvertImVec4toU32(ESPSettings.SuspectColor)
+				: Utils::ConvertImVec4toU32(ESPSettings.CivilianColor);
+
+			if (bIsSuspect && Utils::IsTargetSuspect(TargetActor))
+				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.TargetSuspectColor);
+
+			if (bIsSwat)
+				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.TeamColor);
+
+			const bool bIsDead = TargetActor->IsDeadOrUnconscious() || TargetActor->IsIncapacitated();
+			if (bIsDead)
+				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.DeadColor);
+			else if (!bIsSwat && (TargetActor->IsArrestedOrSurrendered() || TargetActor->bIsBeingArrested))
+				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.ArrestColor);
+
+			USkeletalMeshComponent* Mesh = TargetActor->Mesh;
+			if (!Mesh) continue;
+
+			const FVector ActorLocation = TargetActor->K2_GetActorLocation();
+			if (bHasPov && PovLoc.GetDistanceTo(ActorLocation) > 15000.0f) continue;
+
+			if ((ESPSettings.Bones || ESPSettings.ShowBox) && !bIsDead)
+			{
+				if (Mesh->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones)
+					Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+				if (Mesh->bEnableUpdateRateOptimizations)
+					Mesh->bEnableUpdateRateOptimizations = false;
+
+				if (TargetActor->PrimaryActorTick.TickInterval > 0.0f)
+				{
+					if (bOnGameThread) TargetActor->SetActorTickInterval(0.0f);
+					else TargetActor->PrimaryActorTick.TickInterval = 0.0f;
+				}
+				if (TargetActor->CharacterMovement && TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval > 0.0f)
+				{
+					if (bOnGameThread) TargetActor->CharacterMovement->SetComponentTickIntervalAndCooldown(0.0f);
+					else TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval = 0.0f;
+				}
+				if (Mesh->PrimaryComponentTick.TickInterval > 0.0f)
+				{
+					if (bOnGameThread) Mesh->SetComponentTickIntervalAndCooldown(0.0f);
+					else Mesh->PrimaryComponentTick.TickInterval = 0.0f;
+				}
+			}
+
+			ImVec2 ActorScreen;
+			if (!ProjectToImGui(ActorLocation, ActorScreen, false)) continue;
+
+			const bool bBone45IsHead = (Mesh->GetBoneName(45).ToString() == "Head");
+			const BonePair* Skeleton = bIsSuspect
+				? (bBone45IsHead ? SuspectSkeletonBones_2 : SuspectSkeletonBones_1)
+				: (bBone45IsHead ? CivilianSkeletonBones_2 : CivilianSkeletonBones_1);
+			constexpr size_t SkeletonCount = sizeof(SuspectSkeletonBones_1) / sizeof(SuspectSkeletonBones_1[0]);
+
+			struct BoneCacheEntry
+			{
+				int32 Index;
+				FVector WorldPos;
+				ImVec2 ScreenPos;
+				bool bValid;
+			};
+
+			BoneCacheEntry BoneCache[24] = {};
+			int BoneCacheCount = 0;
+
+			auto GetBoneEntry = [&](int32 BoneIndex) -> const BoneCacheEntry&
+			{
+				for (int i = 0; i < BoneCacheCount; i++)
+				{
+					if (BoneCache[i].Index == BoneIndex)
+						return BoneCache[i];
+				}
+
+				const FName BoneName = Mesh->GetBoneName(BoneIndex);
+				const FVector Location = Mesh->GetBoneTransform(BoneName, ERelativeTransformSpace::RTS_World).Translation;
+				ImVec2 ScreenPos{};
+				const bool bValid = ProjectToImGui(Location, ScreenPos, true);
+
+				if (BoneCacheCount < 24)
+				{
+					BoneCache[BoneCacheCount] = { BoneIndex, Location, ScreenPos, bValid };
+					return BoneCache[BoneCacheCount++];
+				}
+
+				static thread_local BoneCacheEntry OverflowEntry;
+				OverflowEntry = { BoneIndex, Location, ScreenPos, bValid };
+				return OverflowEntry;
+			};
+
+			bool bHasBox = false;
+			ImVec2 BoxMin{};
+			ImVec2 BoxMax{};
+
+			if (ESPSettings.Bones || ESPSettings.ShowBox)
+			{
+				for (size_t s = 0; s < SkeletonCount; s++)
+				{
+					const BonePair& pair = Skeleton[s];
+					const BoneCacheEntry& ParentBone = GetBoneEntry(pair.Parent);
+					const BoneCacheEntry& ChildBone = GetBoneEntry(pair.Child);
+
+					if (ESPSettings.LOS && bHasPov)
+					{
+						TArray<AActor*> IgnoreActors;
+						if (GVars.ReadyOrNotChar) IgnoreActors.Add(GVars.ReadyOrNotChar);
+
+						FHitResult HitResult;
+						UKismetSystemLibrary::LineTraceSingle(
+							World,
+							PovLoc,
+							ParentBone.WorldPos,
+							ETraceTypeQuery::TraceTypeQuery1,
+							true,
+							IgnoreActors,
+							EDrawDebugTrace::None,
+							&HitResult,
+							true,
+							FLinearColor(),
+							FLinearColor(),
+							1.0f
+						);
+
+						AActor* HitActor = HitResult.Component.Get() ? HitResult.Component->GetOwner() : nullptr;
+						const bool bHasLOS = !HitResult.bBlockingHit || HitActor == TargetActor;
+						if (!bHasLOS)
+							continue;
+					}
+
+					if (ParentBone.bValid && ChildBone.bValid)
+					{
+						if (ESPSettings.ShowBox)
+						{
+							if (!bHasBox)
+							{
+								BoxMin = ParentBone.ScreenPos;
+								BoxMax = ParentBone.ScreenPos;
+								bHasBox = true;
+							}
+							if (ParentBone.ScreenPos.x < BoxMin.x) BoxMin.x = ParentBone.ScreenPos.x;
+							if (ParentBone.ScreenPos.y < BoxMin.y) BoxMin.y = ParentBone.ScreenPos.y;
+							if (ParentBone.ScreenPos.x > BoxMax.x) BoxMax.x = ParentBone.ScreenPos.x;
+							if (ParentBone.ScreenPos.y > BoxMax.y) BoxMax.y = ParentBone.ScreenPos.y;
+							if (ChildBone.ScreenPos.x < BoxMin.x) BoxMin.x = ChildBone.ScreenPos.x;
+							if (ChildBone.ScreenPos.y < BoxMin.y) BoxMin.y = ChildBone.ScreenPos.y;
+							if (ChildBone.ScreenPos.x > BoxMax.x) BoxMax.x = ChildBone.ScreenPos.x;
+							if (ChildBone.ScreenPos.y > BoxMax.y) BoxMax.y = ChildBone.ScreenPos.y;
+						}
+
+						if (ESPSettings.Bones)
+						{
+							Out.Lines.push_back({ ParentBone.ScreenPos, ChildBone.ScreenPos, RenderColor, 1.5f });
+						}
+					}
+				}
+			}
+
+			if (ESPSettings.ShowBox && bHasBox)
+			{
+				Out.Rects.push_back({ BoxMin, BoxMax, RenderColor, 1.5f });
+			}
+
+			if (ESPSettings.ShowEnemyDistance && bHasPov)
+			{
+				const float Distance = PovLoc.GetDistanceToInMeters(ActorLocation);
+				if (Distance >= 0.0f)
+				{
+					char DistanceText[32];
+					snprintf(DistanceText, sizeof(DistanceText), "%.1f m", Distance);
+					Out.Texts.push_back({ ImVec2(ActorScreen.x, ActorScreen.y + 35.0f), RenderColor, DistanceText });
+				}
+			}
+
+			if (ESPSettings.ShowEnemyName && !bIsSwat)
+			{
+				const std::string CharName = TargetActor->SpeechCharacterName.ToString();
+				if (!CharName.empty())
+				{
+					Out.Texts.push_back({ ImVec2(ActorScreen.x, ActorScreen.y - 20.0f), RenderColor, CharName });
+				}
+			}
+
+			if (ESPSettings.ShowTeam && bIsPlayer && TargetActor->PlayerState && TargetActor->PlayerState->GetPlayerName())
+			{
+				const std::string PlayerName = TargetActor->PlayerState->GetPlayerName().ToString();
+				if (!PlayerName.empty())
+				{
+					Out.Texts.push_back({ ImVec2(ActorScreen.x, ActorScreen.y + 50.0f), RenderColor, PlayerName });
+				}
+			}
+		}
+
+		Out.TimestampMs = GetTickCount64();
+	}
+
+	void CaptureESPImpl()
+	{
+		EspFrameSnapshot Local;
+		BuildEspSnapshot(Local, true);
+		if (Local.TimestampMs != 0)
+		{
+			std::lock_guard<std::mutex> Lock(g_EspSnapshotMutex);
+			g_EspSnapshot = std::move(Local);
+		}
+	}
+
+	void SafeCaptureESPImpl()
+	{
+		__try
+		{
+			CaptureESPImpl();
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			// Skip this frame if UE5 is tearing down actors
+		}
+	}
+}
+
+void Cheats::EnsureDrawHUDNameCached()
+{
+	// Live ComparisonIndex is discovered directly in hkProcessEvent when AHUD::ReceiveDrawHUD runs.
+}
+
+void Cheats::CaptureESPOnGameThread()
+{
+	SafeCaptureESPImpl();
+}
 
 void Cheats::RenderESP()
 {
 	if (!CVars.ESP || Utils::bIsLoading) return;
-    if (!GVars.PlayerController || !GVars.Level || !GVars.GameState) return;
+	if (!GVars.PlayerController || !GVars.Level || !GVars.GameState) return;
+	if (!GVars.World || !GVars.World->VTable) return;
 
-    // Additional safety during transitions
-    if (!GVars.World || !GVars.World->VTable) return;
+	EnsureDrawHUDNameCached();
 
-    ULevel* Level = GVars.Level;
-    if (!Level) return;
-
-	if (ESPSettings.ShowObjectives && GVars.GameState)
+	EspFrameSnapshot Local;
 	{
-		AReadyOrNotGameState* GameState = GVars.GameState;
-		if (!GameState) return;
-
-        TArray<AReportableActor*> AllReportableActors = GameState->AllReportableActors;
-        for (AReportableActor* ReportableActor : AllReportableActors)
-		{
-	        if (!ReportableActor || !Utils::IsValidActor(ReportableActor)) continue;
-
-            FVector2D ObjectiveScreen;
-            
-            if (GVars.PlayerController->ProjectWorldLocationToScreen(ReportableActor->K2_GetActorLocation(), &ObjectiveScreen, true))
-            {
-                ImU32 ObjectiveColor = Utils::IsObjectiveCompletedForActor(ReportableActor)
-                    ? Utils::ConvertImVec4toU32(ESPSettings.ObjectiveCompletedColor)
-                    : Utils::ConvertImVec4toU32(ESPSettings.ObjectiveActiveColor);
-		        ImGui::GetBackgroundDrawList()->AddCircleFilled(ImVec2(ObjectiveScreen.X, ObjectiveScreen.Y), 5, ObjectiveColor);
-				ImGui::GetBackgroundDrawList()->AddText(ImVec2(ObjectiveScreen.X + 8, ObjectiveScreen.Y - 7), ObjectiveColor, ReportableActor->ReportableName.ToString().c_str());
-            }
-	    }
+		std::lock_guard<std::mutex> Lock(g_EspSnapshotMutex);
+		Local = g_EspSnapshot;
 	}
 
-	std::vector<AActor*> ActorsSafe;
-	if (Level->Actors.Num() > 0)
+	if (Local.TimestampMs == 0 || (GetTickCount64() - Local.TimestampMs) > 100)
 	{
-		for (int i = 0; i < Level->Actors.Num(); i++)
-		{
-			AActor* Actor = Level->Actors[i];
-			if (Actor) ActorsSafe.push_back(Actor);
-		}
+		BuildEspSnapshot(Local, false);
 	}
 
-    for (AActor* Actor : ActorsSafe)
-    {
-    	if (!Actor || !Utils::IsValidActor(Actor)) continue;
+	ImDrawList* DrawList = ImGui::GetBackgroundDrawList();
+	if (DrawList)
+	{
+		for (const auto& Line : Local.Lines)
+			DrawList->AddLine(Line.A, Line.B, Line.Color, Line.Thickness);
 
-        if (ESPSettings.ShowTraps)
-        {
-	        FVector2D TrapScreen;
+		for (const auto& Rect : Local.Rects)
+			DrawList->AddRect(Rect.Min, Rect.Max, Rect.Color, 0.0f, 0, Rect.Thickness);
 
-        	if (Actor->IsA(ATrapActor::StaticClass()) && GVars.PlayerController->ProjectWorldLocationToScreen(Actor->K2_GetActorLocation(), &TrapScreen, true))
-        	{
-				const char* TrapTypeName = Localization::T("UNKNOWN_TRAP");
-				if (((ATrapActor*)Actor)->TrapType == ETrapType::Explosive)
-					TrapTypeName = Localization::T("EXPLOSIVE_TRAP");
-				else if (((ATrapActor*)Actor)->TrapType == ETrapType::Flashbang)
-                    TrapTypeName = Localization::T("FLASHBANG_TRAP");
-				else if (((ATrapActor*)Actor)->TrapType == ETrapType::Alarm)
-					TrapTypeName = Localization::T("ALARM_TRAP");
+		for (const auto& Circle : Local.Circles)
+			DrawList->AddCircleFilled(Circle.Center, Circle.Radius, Circle.Color);
 
-        		ImGui::GetBackgroundDrawList()->AddCircleFilled(ImVec2(TrapScreen.X, TrapScreen.Y), 3, Colors::Red);
-        		ImGui::GetBackgroundDrawList()->AddText(ImVec2(TrapScreen.X + 5, TrapScreen.Y - 5), Colors::Red, TrapTypeName);
-        		continue;
-        	}
-        }
-
-        if (true) // Change to CVars.ShowGunESP
-        {
-
-        }
-
-        AReadyOrNotCharacter* TargetActor = nullptr;
-
-        if (Actor->IsA(ASuspectCharacter::StaticClass()) || Actor->IsA(ACivilianCharacter::StaticClass()))
-        {
-			TargetActor = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
-			IsSwat = false;
-            IsPlayer = false;
-        }
-        else if (Actor->IsA(APlayerCharacter::StaticClass()))
-        {
-            TargetActor = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
-            IsSuspect = false;
-            IsSwat = true;
-            IsPlayer = true;
-        }
-		else if (ESPSettings.ShowTeam && Actor->IsA(ASWATCharacter::StaticClass())) 
-		{
-			TargetActor = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
-            IsSuspect = false;
-			IsSwat = true;
-            IsPlayer = false;
-		}
-    	else
-			continue;
-
-        if (!TargetActor) continue;
-
-        if (GVars.ReadyOrNotChar && GVars.ReadyOrNotChar == TargetActor) continue;
-
-        if (!IsSwat && TargetActor->IsSuspect())
-            IsSuspect = true;
-        else
-			IsSuspect = false;
-
-        if (IsSuspect) RenderColor = Utils::ConvertImVec4toU32(ESPSettings.SuspectColor);
-		else RenderColor = Utils::ConvertImVec4toU32(ESPSettings.CivilianColor);
-
-		// Highlight unique mission-target suspects by matching actor Tags against objective SuspectTags
-		if (IsSuspect && Utils::IsTargetSuspect(TargetActor))
-		{
-			RenderColor = Utils::ConvertImVec4toU32(ESPSettings.TargetSuspectColor);
-		}
-
-		if (IsSwat) RenderColor = Utils::ConvertImVec4toU32(ESPSettings.TeamColor);
-
-        if (TargetActor->IsDeadOrUnconscious() || TargetActor->IsIncapacitated()) RenderColor = Utils::ConvertImVec4toU32(ESPSettings.DeadColor);
-        else if (!IsSwat && TargetActor->IsArrestedOrSurrendered() || !IsSwat && TargetActor->bIsBeingArrested) RenderColor = Utils::ConvertImVec4toU32(ESPSettings.ArrestColor);
-
-        USkeletalMeshComponent* Mesh = TargetActor->Mesh;
-        if (!Mesh) continue;
-
-        if (!IsSuspect && Mesh->GetBoneName(45).ToString() == "Head")
-        {
-            memcpy(CivilianSkeletonBones, CivilianSkeletonBones_2, sizeof(CivilianSkeletonBones_2));
-        }
-        else
-            memcpy(CivilianSkeletonBones, CivilianSkeletonBones_1, sizeof(CivilianSkeletonBones_1));
-
-        if (IsSuspect && Mesh->GetBoneName(45).ToString() == "Head")
-        {
-            memcpy(SuspectSkeletonBones, SuspectSkeletonBones_2, sizeof(SuspectSkeletonBones_2));
-        }
-        else
-            memcpy(SuspectSkeletonBones, SuspectSkeletonBones_1, sizeof(SuspectSkeletonBones_1));
-
-        std::vector<FVector2D> BonePositions = {};
-
-        for (auto& pair : IsSuspect ? SuspectSkeletonBones : CivilianSkeletonBones)
-        {
-            FName ParentName = Mesh->GetBoneName(pair.Parent);
-			FName ChildName = Mesh->GetBoneName(pair.Child);
-
-            FVector ParentPos = Mesh->GetBoneTransform(ParentName, ERelativeTransformSpace::RTS_World).Translation;
-            FVector ChildPos = Mesh->GetBoneTransform(ChildName, ERelativeTransformSpace::RTS_World).Translation;
-            FVector2D ParentScreen, ChildScreen, ActorScreen;
-
-            if (ESPSettings.LOS)
-            {
-                FVector Start = GVars.POV->Location;
-                FVector End = ParentPos;
-
-                TArray<AActor*> IgnoreActors;
-                IgnoreActors.Add(GVars.ReadyOrNotChar);
-
-                FHitResult HitResult;
-                bool bHit = UKismetSystemLibrary::LineTraceSingle(
-                    GVars.World,
-                    Start,
-                    End,
-                    ETraceTypeQuery::TraceTypeQuery1,
-                    true,
-                    IgnoreActors,
-                    EDrawDebugTrace::None,
-                    &HitResult,
-                    true,
-                    FLinearColor(),
-                    FLinearColor(),
-                    1.0f
-                );
-
-                AActor* HitActor = nullptr;
-                HitActor = HitResult.Component->GetOwner();
-
-                bool bHasLOS = !HitResult.bBlockingHit || HitActor == TargetActor;
-                if (!bHasLOS)
-                    continue;
-            }
-
-            if (ESPSettings.Bones)
-            {
-                
-                if (GVars.PlayerController->ProjectWorldLocationToScreen(ParentPos, &ParentScreen, true) &&
-                    GVars.PlayerController->ProjectWorldLocationToScreen(ChildPos, &ChildScreen, true))
-                {
-                    if (ESPSettings.ShowBox)
-                    {
-                        BonePositions.push_back(ParentScreen);
-                        BonePositions.push_back(ChildScreen);
-                    }
-
-                    GVars.PlayerController->GetViewportSize(&ViewportX, &ViewportY);
-                    if (ParentScreen.X == 0.f && ParentScreen.Y == 0.f or ParentScreen.X > ViewportX or ParentScreen.Y > ViewportY) continue;
-                    ImGui::GetBackgroundDrawList()->AddLine(
-                        ImVec2(ParentScreen.X, ParentScreen.Y),
-                        ImVec2(ChildScreen.X, ChildScreen.Y),
-                        RenderColor,
-                        1.5f
-                    );
-                }
-            }
-
-            if (ESPSettings.ShowEnemyDistance)
-            {
-                FVector ActorLocation = TargetActor->K2_GetActorLocation();
-				float Distance = GVars.POV->Location.GetDistanceToInMeters(ActorLocation);
-                if (Distance < 0.0f) continue;
-                FVector2D DistanceScreen;
-                if (GVars.PlayerController->ProjectWorldLocationToScreen(ActorLocation, &DistanceScreen, true))
-                {
-                    char DistanceText[32];
-                    snprintf(DistanceText, sizeof(DistanceText), "%.1f m", Distance);
-                    ImGui::GetBackgroundDrawList()->AddText(
-                        ImVec2(DistanceScreen.X, DistanceScreen.Y + 35),
-                        RenderColor,
-                        DistanceText
-                    );
-                }
-			}
-            if (ESPSettings.ShowEnemyName && !IsSwat)
-            {
-                FVector NameLocation = TargetActor->K2_GetActorLocation();
-                FVector2D NameScreen;
-                if (GVars.PlayerController->ProjectWorldLocationToScreen(NameLocation, &NameScreen, true))
-                {
-                    std::string CharName = TargetActor->SpeechCharacterName.ToString();
-                    if (!CharName.empty())
-                    {
-                        ImGui::GetBackgroundDrawList()->AddText(
-                            ImVec2(NameScreen.X, NameScreen.Y - 20),
-                            RenderColor,
-                            CharName.c_str()
-                        );
-                    }
-                }
-            }
-            if (ESPSettings.ShowTeam && IsPlayer && TargetActor && TargetActor->PlayerState && TargetActor->PlayerState->GetPlayerName() && GVars.PlayerController->ProjectWorldLocationToScreen(Actor->K2_GetActorLocation(), &ActorScreen, true))
-            {
-                ImGui::GetBackgroundDrawList()->AddText(
-                    ImVec2(ActorScreen.X, ActorScreen.Y + 50),
-                    RenderColor,
-                    TargetActor->PlayerState->GetPlayerName().ToString().c_str()
-                );
-            }
-        }
-        if (ESPSettings.ShowBox)
-        {
-			FVector2D TopLeft, BottomRight;
-
-			for (FVector2D BonePos : BonePositions)
-            {
-				if (BonePos.X < TopLeft.X || TopLeft.X == 0)
-                    TopLeft.X = BonePos.X;
-
-				if (BonePos.Y < TopLeft.Y || TopLeft.Y == 0)
-					TopLeft.Y = BonePos.Y;
-
-                if (BonePos.X > BottomRight.X)
-					BottomRight.X = BonePos.X;
-
-				if (BonePos.Y > BottomRight.Y)
-					BottomRight.Y = BonePos.Y;
-            }
-            ImGui::GetBackgroundDrawList()->AddRect(
-                ImVec2(TopLeft.X, TopLeft.Y),
-                ImVec2(BottomRight.X, BottomRight.Y),
-                RenderColor,
-                0.0f,
-                0,
-                1.5f
-            );
-        }
-    }
+		for (const auto& Text : Local.Texts)
+			DrawList->AddText(Text.Pos, Text.Color, Text.Text.c_str());
+	}
 
 	if (ESPSettings.BulletTracers && GVars.PlayerController)
 	{
+		int32 ViewportX = 0;
+		int32 ViewportY = 0;
+		GVars.PlayerController->GetViewportSize(&ViewportX, &ViewportY);
+		const float ScaleX = (ViewportX > 0 && GVars.ScreenSize.x > 0.0f) ? (GVars.ScreenSize.x / static_cast<float>(ViewportX)) : 1.0f;
+		const float ScaleY = (ViewportY > 0 && GVars.ScreenSize.y > 0.0f) ? (GVars.ScreenSize.y / static_cast<float>(ViewportY)) : 1.0f;
+
 		std::lock_guard<std::mutex> lock(TracerMutex);
 		float CurrentTime = ImGui::GetTime();
 		for (auto it = BulletTracersList.begin(); it != BulletTracersList.end(); )
@@ -464,8 +623,8 @@ void Cheats::RenderESP()
 
 					if (bCanDraw)
 					{
-						ImVec2 start(p1Screen.X, p1Screen.Y);
-						ImVec2 end(p2Screen.X, p2Screen.Y);
+						ImVec2 start(static_cast<float>(p1Screen.X) * ScaleX, static_cast<float>(p1Screen.Y) * ScaleY);
+						ImVec2 end(static_cast<float>(p2Screen.X) * ScaleX, static_cast<float>(p2Screen.Y) * ScaleY);
 						ImGui::GetBackgroundDrawList()->AddLine(start, end, ImGui::ColorConvertFloat4ToU32(ImVec4(BaseColor.x, BaseColor.y, BaseColor.z, BaseColor.w * 0.2f)), 6.0f);
 						ImGui::GetBackgroundDrawList()->AddLine(start, end, ImGui::ColorConvertFloat4ToU32(ImVec4(BaseColor.x, BaseColor.y, BaseColor.z, BaseColor.w * 0.5f)), 3.0f);
 						ImGui::GetBackgroundDrawList()->AddLine(start, end, ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, BaseColor.w)), 1.0f);
@@ -475,8 +634,8 @@ void Cheats::RenderESP()
 				// Draw impact points (skip the dummy far point if not closed)
 				if (i > 0 && bP1Visible && (it->bClosed || i < PointsCount - 1))
 				{
-					ImGui::GetBackgroundDrawList()->AddCircleFilled(ImVec2(p1Screen.X, p1Screen.Y), 6.5f, ImGui::ColorConvertFloat4ToU32(ImVec4(BaseColor.x, BaseColor.y, BaseColor.z, BaseColor.w * 0.3f)));
-					ImGui::GetBackgroundDrawList()->AddCircleFilled(ImVec2(p1Screen.X, p1Screen.Y), 4.0f, ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, BaseColor.w)));
+					ImGui::GetBackgroundDrawList()->AddCircleFilled(ImVec2(static_cast<float>(p1Screen.X) * ScaleX, static_cast<float>(p1Screen.Y) * ScaleY), 6.5f, ImGui::ColorConvertFloat4ToU32(ImVec4(BaseColor.x, BaseColor.y, BaseColor.z, BaseColor.w * 0.3f)));
+					ImGui::GetBackgroundDrawList()->AddCircleFilled(ImVec2(static_cast<float>(p1Screen.X) * ScaleX, static_cast<float>(p1Screen.Y) * ScaleY), 4.0f, ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, BaseColor.w)));
 				}
 			}
 			++it;

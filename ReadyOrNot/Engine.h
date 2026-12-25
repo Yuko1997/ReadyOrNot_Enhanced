@@ -9,7 +9,9 @@ struct Engine
 {
 	static bool HookPresent();
 	static bool HookResizeBuffers();
+	static bool InitImGuiCommon(HWND hwnd);
 	static bool InitImGui(HWND hwnd);
+	static bool bD3D12;
 	typedef HRESULT(__stdcall* tPresent)(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags);
 	static tPresent oPresent;
 	static LPVOID PresentAddr;

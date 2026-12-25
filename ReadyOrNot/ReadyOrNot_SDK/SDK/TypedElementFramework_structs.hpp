@@ -13,35 +13,34 @@
 #include "CoreUObject_structs.hpp"
 
 
-namespace SDK
-{
-
-// ScriptStruct TypedElementFramework.TypedElementWidgetConstructor
-// 0x0010 (0x0010 - 0x0000)
-struct alignas(0x08) FTypedElementWidgetConstructor final
-{
-public:
-	uint8                                         Pad_0[0x10];                                       // 0x0000(0x0010)(Fixing Struct Size After Last Property [ Dumper-7 ])
-};
-DUMPER7_ASSERTS_FTypedElementWidgetConstructor;
+SDK_NAMESPACE_START
 
 // ScriptStruct TypedElementFramework.TypedElementDataStorageColumn
 // 0x0000 (0x0000 - 0x0000)
 #pragma pack(push, 0x1)
-struct alignas(0x01) FTypedElementDataStorageColumn
+struct SDK_ALIGN(0x01) FTypedElementDataStorageColumn
 {
 };
 #pragma pack(pop)
 DUMPER7_ASSERTS_FTypedElementDataStorageColumn;
 
-// ScriptStruct TypedElementFramework.TypedElementI32IntValueCacheColumn
-// 0x0004 (0x0004 - 0x0000)
-struct FTypedElementI32IntValueCacheColumn final : public FTypedElementDataStorageColumn
+// ScriptStruct TypedElementFramework.TypedElementExternalObjectColumn
+// 0x0008 (0x0008 - 0x0000)
+struct alignas(0x08) FTypedElementExternalObjectColumn final : public FTypedElementDataStorageColumn
 {
 public:
-	int32                                         Value;                                             // 0x0000(0x0004)(ZeroConstructor, IsPlainOldData, NoDestructor, HasGetValueTypeHash, NativeAccessSpecifierPublic)
+	uint8                                         Pad_0[0x8];                                        // 0x0000(0x0008)(Fixing Struct Size After Last Property [ Dumper-7 ])
 };
-DUMPER7_ASSERTS_FTypedElementI32IntValueCacheColumn;
+DUMPER7_ASSERTS_FTypedElementExternalObjectColumn;
+
+// ScriptStruct TypedElementFramework.TypedElementRowReferenceColumn
+// 0x0008 (0x0008 - 0x0000)
+struct alignas(0x08) FTypedElementRowReferenceColumn final : public FTypedElementDataStorageColumn
+{
+public:
+	uint8                                         Pad_0[0x8];                                        // 0x0000(0x0008)(Fixing Struct Size After Last Property [ Dumper-7 ])
+};
+DUMPER7_ASSERTS_FTypedElementRowReferenceColumn;
 
 // ScriptStruct TypedElementFramework.ScriptTypedElementHandle
 // 0x0008 (0x0008 - 0x0000)
@@ -61,15 +60,6 @@ public:
 };
 DUMPER7_ASSERTS_FTypedElementUObjectColumn;
 
-// ScriptStruct TypedElementFramework.TypedElementExternalObjectColumn
-// 0x0008 (0x0008 - 0x0000)
-struct alignas(0x08) FTypedElementExternalObjectColumn final : public FTypedElementDataStorageColumn
-{
-public:
-	uint8                                         Pad_0[0x8];                                        // 0x0000(0x0008)(Fixing Struct Size After Last Property [ Dumper-7 ])
-};
-DUMPER7_ASSERTS_FTypedElementExternalObjectColumn;
-
 // ScriptStruct TypedElementFramework.TypedElementDataStorageTag
 // 0x0001 (0x0001 - 0x0000)
 struct FTypedElementDataStorageTag
@@ -78,6 +68,15 @@ public:
 	uint8                                         Pad_0[0x1];                                        // 0x0000(0x0001)(Fixing Struct Size After Last Property [ Dumper-7 ])
 };
 DUMPER7_ASSERTS_FTypedElementDataStorageTag;
+
+// ScriptStruct TypedElementFramework.TypedElementWidgetConstructor
+// 0x0010 (0x0010 - 0x0000)
+struct alignas(0x08) FTypedElementWidgetConstructor final
+{
+public:
+	uint8                                         Pad_0[0x10];                                       // 0x0000(0x0010)(Fixing Struct Size After Last Property [ Dumper-7 ])
+};
+DUMPER7_ASSERTS_FTypedElementWidgetConstructor;
 
 // ScriptStruct TypedElementFramework.TypedElementLabelColumn
 // 0x0010 (0x0010 - 0x0000)
@@ -119,15 +118,6 @@ struct FTypedElementSyncFromWorldTag final : public FTypedElementDataStorageTag
 {
 };
 DUMPER7_ASSERTS_FTypedElementSyncFromWorldTag;
-
-// ScriptStruct TypedElementFramework.TypedElementRowReferenceColumn
-// 0x0008 (0x0008 - 0x0000)
-struct alignas(0x08) FTypedElementRowReferenceColumn final : public FTypedElementDataStorageColumn
-{
-public:
-	uint8                                         Pad_0[0x8];                                        // 0x0000(0x0008)(Fixing Struct Size After Last Property [ Dumper-7 ])
-};
-DUMPER7_ASSERTS_FTypedElementRowReferenceColumn;
 
 // ScriptStruct TypedElementFramework.TypedElementPackagePathColumn
 // 0x0010 (0x0010 - 0x0000)
@@ -208,6 +198,15 @@ public:
 };
 DUMPER7_ASSERTS_FTypedElementU32IntValueCacheColumn;
 
+// ScriptStruct TypedElementFramework.TypedElementI32IntValueCacheColumn
+// 0x0004 (0x0004 - 0x0000)
+struct FTypedElementI32IntValueCacheColumn final : public FTypedElementDataStorageColumn
+{
+public:
+	int32                                         Value;                                             // 0x0000(0x0004)(ZeroConstructor, IsPlainOldData, NoDestructor, HasGetValueTypeHash, NativeAccessSpecifierPublic)
+};
+DUMPER7_ASSERTS_FTypedElementI32IntValueCacheColumn;
+
 // ScriptStruct TypedElementFramework.TypedElementU64IntValueCacheColumn
 // 0x0008 (0x0008 - 0x0000)
 struct FTypedElementU64IntValueCacheColumn final : public FTypedElementDataStorageColumn
@@ -244,5 +243,4 @@ public:
 };
 DUMPER7_ASSERTS_FTypedElementViewportColorColumn;
 
-}
-
+SDK_NAMESPACE_END
