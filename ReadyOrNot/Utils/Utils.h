@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 // Core utility types and constants
 void cerrf(const char* Format, ...);
 struct Colors
@@ -77,7 +78,7 @@ struct Utils
 	static bool IsInLoadingState();
 
 	static inline std::vector<FName> CachedSuspectTagNames;
-	static inline bool bIsLoading = false;
+	static inline std::atomic<bool> bIsLoading{ false };
 };
 
 struct Variables

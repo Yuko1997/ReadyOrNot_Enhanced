@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "Engine.h"
 #include "Menu.h"
 #include "Config/ConfigManager.h"
 
@@ -50,7 +51,8 @@ void GUI::RenderMenu()
 {
 	if (!ShowMenu) return;
 
-	ImGui::SetNextWindowSize(ImVec2(600, 500), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize(ImVec2(600.0f * Engine::UIScale, 500.0f * Engine::UIScale), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSizeConstraints(ImVec2(500.0f * Engine::UIScale, 400.0f * Engine::UIScale), ImVec2(FLT_MAX, FLT_MAX));
 	ImGui::Begin(Localization::T("MENU_TITLE"), nullptr, ImGuiWindowFlags_NoCollapse);
 
 	ImGui::SeparatorText("Hello, Have Fun Cheating!");
@@ -155,6 +157,9 @@ void GUI::RenderMenu()
 
 			ImGui::Checkbox(Localization::T("TRIGGERBOT"), &CVars.TriggerBot);
 
+			ImGui::Checkbox(Localization::T("NON_LETHAL_BULLETS"), &CVars.NonLethalBullets);
+			AddDefaultTooltip(Localization::T("NON_LETHAL_BULLETS_TOOLTIP"));
+
 			ImGui::EndTabItem();
 		}
 
@@ -201,6 +206,9 @@ void GUI::RenderMenu()
 
 			ImGui::Checkbox(Localization::T("FORCE_OFFICIAL_SCORE"), &CVars.ForceOfficialScore);
 			AddDefaultTooltip(Localization::T("FORCE_OFFICIAL_SCORE_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("LOBBY_WEAPONS"), &CVars.LobbyWeapons);
+			AddDefaultTooltip(Localization::T("LOBBY_WEAPONS_TOOLTIP"));
 
 			ImGui::EndTabItem();
 		}

@@ -217,6 +217,8 @@ std::string SerializeSettings()
 	PUT_B("cvars", SaveDebugToFile, CVars.SaveDebugToFile);
 	PUT_B("cvars", BulletTime, CVars.BulletTime);
 	PUT_B("cvars", ForceOfficialScore, CVars.ForceOfficialScore);
+	PUT_B("cvars", LobbyWeapons, CVars.LobbyWeapons);
+	PUT_B("cvars", NonLethalBullets, CVars.NonLethalBullets);
 
 	Out << "\n[text]\n";
 	PUT_S("text", AimbotBone, TextVars.AimbotBone);
@@ -426,6 +428,8 @@ void ConfigManager::LoadSettings()
 	GetBool("cvars.SaveDebugToFile", CVars.SaveDebugToFile);
 	GetBool("cvars.BulletTime", CVars.BulletTime);
 	GetBool("cvars.ForceOfficialScore", CVars.ForceOfficialScore);
+	GetBool("cvars.LobbyWeapons", CVars.LobbyWeapons);
+	GetBool("cvars.NonLethalBullets", CVars.NonLethalBullets);
 
 	GetString("text.AimbotBone", TextVars.AimbotBone);
 	GetString("text.SilentAimBone", TextVars.SilentAimBone);

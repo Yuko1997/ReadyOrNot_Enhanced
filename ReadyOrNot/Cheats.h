@@ -117,6 +117,8 @@ struct CVarsstruct
 	bool SaveDebugToFile = false;
 	bool BulletTime = false;
 	bool ForceOfficialScore = false;
+	bool LobbyWeapons = false;
+	bool NonLethalBullets = false;
 } inline CVars;
 
 #include "Utils/Localization.h"
@@ -168,7 +170,10 @@ struct Cheats
 	static void FlushGameThreadActions();
 	static void TickPendingEvidence();
 	static void TickPendingArrests();
+	static void ClearPendingWorldQueues();
 	static void UpdateOfficialScore();
+	static void UpdateLobbyWeapons();
+	static void UpdateNonLethalBullets();
 	static void SetPlayerSpeed();
 	static void SilentAim(void* Params, bool bIsServerOnFire = false);
 	static void AddMag();

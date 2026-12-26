@@ -12,6 +12,7 @@ extern std::atomic<int> g_PresentCount;
 extern std::atomic<int> g_ResizeCount;
 extern std::atomic<int> g_WndProcCount;
 extern std::atomic<int> g_ProcessEventCount;
+extern std::atomic<int> g_LobbyFiringRangeHookCount;
 extern std::atomic<bool> Cleaning;
 extern std::atomic<bool> Resizing;
 extern WNDPROC oWndProc;
@@ -49,6 +50,51 @@ namespace
 		double T3 = 0.0;
 		double Esp = 0.0;
 	};
+
+	void LogLoadingDiag(const char* Reason)
+	{
+		UWorld* W = GVars.World;
+		auto SafeObjClass = [](UObject* Obj) -> std::string
+		{
+			if (!Obj || IsBadReadPtr(Obj, sizeof(void*)) || !Obj->VTable || !Obj->Class || IsBadReadPtr(Obj->Class, sizeof(void*)))
+				return "none";
+			return Obj->Class->GetName();
+		};
+		auto SafeObjName = [](UObject* Obj) -> std::string
+		{
+			if (!Obj || IsBadReadPtr(Obj, sizeof(void*)) || !Obj->VTable)
+				return "none";
+			return Obj->GetName();
+		};
+
+		const bool bValidWorld = (W && !IsBadReadPtr(W, sizeof(void*)) && W->VTable);
+		AGameModeBase* GM = bValidWorld ? W->AuthorityGameMode : nullptr;
+		UGameInstance* GI = bValidWorld ? W->OwningGameInstance : nullptr;
+		UNetDriver* ND = bValidWorld ? W->NetDriver : nullptr;
+		ULevel* PendingVis = bValidWorld ? W->CurrentLevelPendingVisibility : nullptr;
+		ULevel* PendingInvis = bValidWorld ? W->CurrentLevelPendingInvisibility : nullptr;
+		const int32 NumLevels = bValidWorld ? W->Levels.Num() : -1;
+		const int32 NumActors = (GVars.Level && !IsBadReadPtr(GVars.Level, sizeof(void*)) && GVars.Level->VTable) ? GVars.Level->Actors.Num() : -1;
+
+		DX12::Log("[LoadingDiag:%s] world=%p (%s) gm=%p (%s) gs=%p (%s) gi=%p (%s) netDriver=%p pendVis=%p pendInvis=%p levels=%d actors=%d",
+			Reason ? Reason : "unknown",
+			(void*)W, SafeObjName(W).c_str(),
+			(void*)GM, SafeObjClass(GM).c_str(),
+			(void*)GVars.GameState, SafeObjClass(GVars.GameState).c_str(),
+			(void*)GI, SafeObjClass(GI).c_str(),
+			(void*)ND, (void*)PendingVis, (void*)PendingInvis,
+			NumLevels, NumActors);
+
+		if (GVars.Level && !IsBadReadPtr(GVars.Level, sizeof(void*)) && GVars.Level->VTable && NumActors > 0 && NumActors < 4096)
+		{
+			const int32 Limit = (NumActors < 32) ? NumActors : 32;
+			for (int32 i = 0; i < Limit; ++i)
+			{
+				AActor* A = GVars.Level->Actors[i];
+				DX12::Log("[LoadingDiag] actor[%d]=%p (%s : %s)", i, (void*)A, SafeObjClass(A).c_str(), SafeObjName(A).c_str());
+			}
+		}
+	}
 
 	void RunFrameCheats(int TraceFrame, bool bTrace, bool bPaused, FrameTiming& Timing)
 	{
@@ -102,6 +148,8 @@ namespace
 		if (CVars.TriggerBot) Cheats::TriggerBot();
 		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
 		if (CVars.InfAmmo) Cheats::ToggleInfAmmo();
+		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
+		if (CVars.NonLethalBullets) Cheats::UpdateNonLethalBullets();
 	}
 
 	void RunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
@@ -119,6 +167,8 @@ namespace
 
 		static UWorld* LastWorld = nullptr;
 		static bool LastLoading = false;
+		static uint64_t LoadingStartMs = 0;
+		static bool LoadingDiagLogged = false;
 		static UWorld* GraceWorld = nullptr;
 		static int GraceFramesLeft = 0;
 		static bool GraceInitialized = false;
@@ -127,14 +177,29 @@ namespace
 		{
 			if (GVars.World != LastWorld)
 			{
-				DX12::Log("[frame %d] world=%p persistent=%p gamestate=%p", TraceFrame, (void*)GVars.World, (void*)GVars.Level, (void*)GVars.GameState);
+				Cheats::ClearPendingWorldQueues();
+				DX12::Log("[frame %d] world=%p (%s) persistent=%p gamestate=%p", TraceFrame, (void*)GVars.World, GVars.World ? GVars.World->GetName().c_str() : "null", (void*)GVars.Level, (void*)GVars.GameState);
 				LastWorld = GVars.World;
+				if (Utils::bIsLoading.load())
+				{
+					LoadingStartMs = GetTickCount64();
+					LoadingDiagLogged = false;
+				}
 			}
 
-			if (Utils::bIsLoading != LastLoading)
+			const bool bCurLoading = Utils::bIsLoading.load();
+			if (bCurLoading != LastLoading)
 			{
-				DX12::Log("[frame %d] loading=%d", TraceFrame, (int)Utils::bIsLoading);
-				LastLoading = Utils::bIsLoading;
+				DX12::Log("[frame %d] loading=%d", TraceFrame, (int)bCurLoading);
+				LastLoading = bCurLoading;
+				LoadingStartMs = bCurLoading ? GetTickCount64() : 0;
+				LoadingDiagLogged = false;
+			}
+
+			if (bCurLoading && !LoadingDiagLogged && LoadingStartMs != 0 && (GetTickCount64() - LoadingStartMs) >= 6000)
+			{
+				LoadingDiagLogged = true;
+				LogLoadingDiag("6s");
 			}
 
 			if (!GraceInitialized)
@@ -228,7 +293,10 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
 		}
 	}
 
-	return CallWindowProc(oWndProc, hWnd, uMsg, wParam, lParam);
+	WNDPROC NextProc = oWndProc;
+	if (NextProc)
+		return CallWindowProc(NextProc, hWnd, uMsg, wParam, lParam);
+	return DefWindowProc(hWnd, uMsg, wParam, lParam);
 }
 
 HRESULT __stdcall Engine::hkResizeBuffers(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags)
@@ -380,9 +448,9 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 	GVars.ScreenSize = ImGui::GetIO().DisplaySize;
 
 	// Robust Input Handling
-	static bool insert_was_down = false;
-	bool insert_is_down = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
-	if (insert_is_down && !insert_was_down)
+	static bool menu_key_was_down = false;
+	bool menu_key_is_down = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
+	if (menu_key_is_down && !menu_key_was_down)
 	{
 		GUI::ShowMenu = !GUI::ShowMenu;
 		ImGui::GetIO().MouseDrawCursor = GUI::ShowMenu;
@@ -390,7 +458,7 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 		if (!GUI::ShowMenu && MiscSettings.ShouldAutoSave && SettingsLoaded)
 			ConfigManager::SaveSettings();
 	}
-	insert_was_down = insert_is_down;
+	menu_key_was_down = menu_key_is_down;
 
 	if (Frames > 0 && Frames % 3000 == 0 && MiscSettings.ShouldAutoSave && SettingsLoaded)
 	{
@@ -404,7 +472,7 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 	ImGui::NewFrame();
 
 	static int TraceFrame = 0;
-	const bool bTrace = Engine::bD3D12 && (TraceFrame < 8 || TraceFrame % 120 == 0);
+	const bool bTrace = Engine::bD3D12 && (TraceFrame < 8);
 	if (bTrace) DX12::Log("[frame %d] frame begin", TraceFrame);
 
 	const double PerfT0 = QpcSeconds();
@@ -450,7 +518,7 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 		Acc[4] += PerfT4 - PerfT3;
 		Acc[5] += PerfT5 - PerfT4;
 
-		if (++PerfFrames >= 300)
+		if (++PerfFrames >= 1800)
 		{
 			const double Scale = 1000.0 / PerfFrames;
 			DX12::Log("[perf] vars=%.2fms menu=%.2fms esp=%.2fms cheats=%.2fms imgui=%.2fms submit=%.2fms total=%.2fms actors=%zu",
@@ -474,8 +542,29 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 
 static void Cleanup(HMODULE hModule)
 {
+	(void)hModule;
 	DX12::Log("[Cleanup] start");
+	if (Utils::bIsLoading.load())
+		LogLoadingDiag("cleanup");
+
+	// Reset BulletTime safely on the UE GameThread before setting Cleaning/disabling hooks
+	if (CVars.BulletTime)
+	{
+		CVars.BulletTime = false;
+		if (!Utils::bIsLoading)
+		{
+			Cheats::EnqueueGameThreadAction([]()
+			{
+				if (!Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
+					GVars.World->K2_GetWorldSettings()->TimeDilation = 1.0f;
+			});
+			Sleep(50);
+		}
+	}
+
+	GUI::ShowMenu = false;
 	Cleaning.store(true);
+	Cheats::ClearPendingWorldQueues();
 
 	ConfigManager::SaveSettings();
 
@@ -488,34 +577,30 @@ static void Cleanup(HMODULE hModule)
 	CVars.GodMode = false;
 	CVars.InfAmmo = false;
 	CVars.ForceOfficialScore = false;
+	CVars.LobbyWeapons = false;
+	CVars.NonLethalBullets = false;
 
-	if (!Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
-		GVars.World->K2_GetWorldSettings()->TimeDilation = 1.0f;
-
-	// Restore WndProc first
-	if (oWndProc && g_hWnd) {
-		SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
-		oWndProc = nullptr;
+	// Restore WndProc only if we are still the top subclass; keep oWndProc valid for passthrough
+	if (g_hWnd && oWndProc) {
+		if (GetWindowLongPtr(g_hWnd, GWLP_WNDPROC) == (LONG_PTR)WndProc)
+			SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
 		g_hWnd = nullptr;
 	}
 
 	UnhookResizeBuffers();
 
-	// Disable hooks first while keeping trampolines valid until every thread leaves them.
+	// Disable hooks while keeping trampolines valid so in-flight callers/overlays can safely return.
 	MH_DisableHook(MH_ALL_HOOKS);
 
 	for (int attempt = 0; attempt < 2; attempt++)
 	{
 		int timeout = 120;
-		while ((g_PresentCount.load() != 0 || g_ResizeCount.load() != 0 || g_WndProcCount.load() != 0 || g_ProcessEventCount.load() != 0 || DX12::InFlightCommandLists() != 0) && timeout-- > 0)
+		while ((g_PresentCount.load() != 0 || g_ResizeCount.load() != 0 || g_WndProcCount.load() != 0 || g_ProcessEventCount.load() != 0 || g_LobbyFiringRangeHookCount.load() != 0 || DX12::InFlightCommandLists() != 0) && timeout-- > 0)
 			Sleep(25);
 		Sleep(250);
 	}
 
-	MH_RemoveHook(MH_ALL_HOOKS);
-	MH_Uninitialize();
-
-	if (Engine::bD3D12) DX12::Shutdown();
+	if (Engine::bD3D12) DX12::SafeShutdown();
 	else if (ImGui::GetCurrentContext()) ImGui_ImplDX11_Shutdown();
 	if (ImGui::GetCurrentContext()) {
 		ImGui_ImplWin32_Shutdown();
@@ -534,9 +619,7 @@ static void Cleanup(HMODULE hModule)
 	freopen_s(&NullStream, "NUL", "w", stdout);
 	FreeConsole();
 
-	DX12::Log("[Cleanup] unloading module");
-	Sleep(150);
-	FreeLibraryAndExitThread(hModule, 0);
+	DX12::Log("[Cleanup] complete (module pinned, exiting MainThread)");
 }
 
 DWORD MainThread(HMODULE hModule)
@@ -558,6 +641,7 @@ DWORD MainThread(HMODULE hModule)
 	}
 
 	std::cout << "Cheat Injecting...\n";
+	DX12::ResetLog();
 	DX12::Log("[Init] MainThread start");
 
 	Localization::Initialize();
@@ -608,6 +692,9 @@ DWORD MainThread(HMODULE hModule)
 
 	const bool bPeHooked = Hooks::HookProcessEvent();
 	DX12::Log("[Init] Hooks::HookProcessEvent result=%d", (int)bPeHooked);
+
+	const bool bLobbyRangeHooked = Hooks::HookLobbyFiringRange();
+	DX12::Log("[Init] Hooks::HookLobbyFiringRange result=%d", (int)bLobbyRangeHooked);
 
 	while (!Cleaning.load())
 		Sleep(100);

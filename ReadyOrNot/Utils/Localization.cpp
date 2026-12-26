@@ -91,6 +91,8 @@ namespace Localization
         AddString("ADD_FULLAUTO", "Add FullAuto", (const char*)u8"添加全自动");
         AddString("ADD_PENETRATION", "Add Penetration", (const char*)u8"添加穿墙");
         AddString("INSTAKILL", "InstaKill", (const char*)u8"秒杀");
+        AddString("NON_LETHAL_BULLETS", "Non-Lethal Bullets", (const char*)u8"非致命子弹 (射击改失能)");
+        AddString("NON_LETHAL_BULLETS_TOOLTIP", "Prevents lethal weapon hits from killing NPCs; targets enter the incapacitated state instead and follow-up hits deal no damage.", (const char*)u8"防止武器射击直接击杀 NPC，改为进入失能状态，后续命中不再补刀致死。");
         AddString("INCREASE_FIRERATE", "Increase FireRate", (const char*)u8"增加射速");
         AddString("SHOOT_FROM_RETICLE", "Shoot from Reticle", (const char*)u8"准星处射击");
         AddString("ADD_MAGAZINE", "Add Magazine", (const char*)u8"添加弹匣");
@@ -108,6 +110,8 @@ namespace Localization
         AddString("BULLET_TIME", "Bullet Time", (const char*)u8"子弹时间");
         AddString("FORCE_OFFICIAL_SCORE", "Official Score Patch", (const char*)u8"官方计分补丁 (绕过Mod标记)");
         AddString("FORCE_OFFICIAL_SCORE_TOOLTIP", "Patches AScoringManager, AReadyOrNotPlayerController, UCommanderProfile, and ModdedLevelDataAssets to bypass Modded session flags. Level end screen might still show modded, but it counts as official.", (const char*)u8"修补 AScoringManager、AReadyOrNotPlayerController、UCommanderProfile 与 ModdedLevelDataAssets 以绕过 Mod 标记。结算界面可能仍显示 Modded，但会按官方成绩计分。");
+        AddString("LOBBY_WEAPONS", "Lobby Weapons", (const char*)u8"警局内使用武器开火");
+        AddString("LOBBY_WEAPONS_TOOLTIP", "Unlocks weapon usage and disables forced low-ready volumes inside the police station / lobby.", (const char*)u8"解除警局/大厅内的装备与开火限制，并禁用强制低姿持枪区域。");
         AddString("MISC", "Misc", (const char*)u8"杂项");
         AddString("SAVE_SETTINGS", "Save Settings", (const char*)u8"保存设置");
         AddString("LOAD_SETTINGS", "Load Settings", (const char*)u8"加载设置");

@@ -9,9 +9,11 @@
 
 #include <cstdio>
 #include <cstdarg>
+#include <mutex>
 
 namespace
 {
+	std::mutex					g_LogMutex;
 	constexpr int   FramesInFlight = 3;
 	constexpr UINT  SrvHeapSize = 64;
 
@@ -172,8 +174,17 @@ namespace
 	}
 }
 
+void DX12::ResetLog()
+{
+	std::lock_guard<std::mutex> Lock(g_LogMutex);
+	FILE* File = nullptr;
+	if (fopen_s(&File, "ReadyOrNot_dx12.log", "w") != 0 || !File) return;
+	fclose(File);
+}
+
 void DX12::Log(const char* Format, ...)
 {
+	std::lock_guard<std::mutex> Lock(g_LogMutex);
 	FILE* File = nullptr;
 	if (fopen_s(&File, "ReadyOrNot_dx12.log", "a") != 0 || !File) return;
 
@@ -535,5 +546,17 @@ void DX12::SafeRender(IDXGISwapChain* SwapChain)
 	{
 		DX12::Log("[DX12] render exception 0x%08X, overlay disabled", GetExceptionCode());
 		g_RenderDisabled = true;
+	}
+}
+
+void DX12::SafeShutdown()
+{
+	__try
+	{
+		DX12::Shutdown();
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		DX12::Log("[DX12] shutdown exception 0x%08X", GetExceptionCode());
 	}
 }

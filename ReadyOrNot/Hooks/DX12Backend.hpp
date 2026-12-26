@@ -15,6 +15,8 @@ namespace DX12
 	void ResizeBegin();
 	void ResizeEnd(IDXGISwapChain* SwapChain);
 	void Shutdown();
+	void SafeShutdown();
 	int InFlightCommandLists();
+	void ResetLog();
 	void Log(const char* Format, ...);
 }

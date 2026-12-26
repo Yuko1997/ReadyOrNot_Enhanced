@@ -1,11 +1,13 @@
 #include "pch.h"
 #include "Engine.h"
 #include "DX12Backend.hpp"
+#include <cmath>
 
 
 DXGI_SWAP_CHAIN_DESC Engine::sd = {};
 Engine::tPresent Engine::oPresent = nullptr;
 bool Engine::bD3D12 = false;
+float Engine::UIScale = 1.0f;
 LPVOID Engine::PresentAddr = nullptr;
 IDXGISwapChain* Engine::pSwapChain = nullptr;
 ID3D11Device* Engine::pDevice = nullptr;
@@ -89,6 +91,16 @@ bool Engine::InitImGuiCommon(HWND hwnd)
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;      // Enable Controller Controls
 	io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 
+	// Compute High-DPI UI scale (prefer OS DPI scale, fall back to buffer resolution vs 1080p)
+	const float dpiScale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+	const float resScale = (Engine::sd.BufferDesc.Height > 0) ? ((float)Engine::sd.BufferDesc.Height / 1080.0f) : 1.0f;
+	float uiScale = (dpiScale > 1.01f) ? dpiScale : (resScale > 1.25f ? resScale : 1.0f);
+	if (uiScale < 1.0f) uiScale = 1.0f;
+	if (uiScale > 2.5f) uiScale = 2.5f;
+	Engine::UIScale = uiScale;
+
+	const float fontSize = std::round(18.0f * Engine::UIScale);
+
 	// Load Windows system Chinese font (Microsoft YaHei)
 	char winDir[MAX_PATH];
 	GetWindowsDirectoryA(winDir, MAX_PATH);
@@ -99,7 +111,7 @@ bool Engine::InitImGuiCommon(HWND hwnd)
 	ImFont* font = nullptr;
 	if (GetFileAttributesA(fontPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
 		std::cout << "[FontDebug] Font file found on disk." << std::endl;
-		font = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 18.0f, NULL, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+		font = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), fontSize, NULL, io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
 		if (font) {
 			std::cout << "[FontDebug] Font loaded successfully into ImGui." << std::endl;
 		} else {
@@ -111,7 +123,9 @@ bool Engine::InitImGuiCommon(HWND hwnd)
 
 	if (!font) {
 		std::cout << "[FontDebug] Falling back to default font (No Chinese support)." << std::endl;
-		io.Fonts->AddFontDefault();
+		ImFontConfig cfg;
+		cfg.SizePixels = std::round(13.0f * Engine::UIScale);
+		io.Fonts->AddFontDefault(&cfg);
 	}
 
 	io.MouseDrawCursor = true;  // Let ImGui draw the cursor
@@ -121,6 +135,12 @@ bool Engine::InitImGuiCommon(HWND hwnd)
 	}
 
 	ImGui::StyleColorsDark();
+	ImGui::GetStyle().ScaleAllSizes(Engine::UIScale);
+
+	DX12::Log("[Init] UI scale=%.2f (dpi=%.2f res=%.2f buffer=%ux%u font=%.0fpx)",
+		Engine::UIScale, dpiScale, resScale,
+		(unsigned)Engine::sd.BufferDesc.Width, (unsigned)Engine::sd.BufferDesc.Height,
+		fontSize);
 
 	return true;
 }
