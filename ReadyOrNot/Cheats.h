@@ -7,6 +7,7 @@ inline bool AimbotKeyDown = false;
 inline std::atomic<int32> g_ReceiveDrawHUDNameIdx{ 0 };
 inline std::atomic<bool> g_HasPendingGameThreadActions{ false };
 inline std::atomic<bool> g_HasPendingEvidence{ false };
+inline std::atomic<bool> g_HasPendingArrests{ false };
 
 struct BulletTracer {
 	std::vector<FVector> Points;
@@ -166,6 +167,7 @@ struct Cheats
 	static void EnqueueGameThreadAction(std::function<void()> Action);
 	static void FlushGameThreadActions();
 	static void TickPendingEvidence();
+	static void TickPendingArrests();
 	static void UpdateOfficialScore();
 	static void SetPlayerSpeed();
 	static void SilentAim(void* Params, bool bIsServerOnFire = false);

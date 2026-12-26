@@ -31,12 +31,14 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 	try {
 		const bool bHasActions = g_HasPendingGameThreadActions.load(std::memory_order_acquire);
 		const bool bHasEvidence = g_HasPendingEvidence.load(std::memory_order_acquire);
-		if ((bHasActions || bHasEvidence) &&
+		const bool bHasArrests = g_HasPendingArrests.load(std::memory_order_acquire);
+		if ((bHasActions || bHasEvidence || bHasArrests) &&
 			(Object == GVars.PlayerController || Object == GVars.ReadyOrNotChar || Object == GVars.GameState ||
 			 Object->IsA(APlayerController::StaticClass()) || Object->IsA(AHUD::StaticClass())))
 		{
 			if (bHasActions) Cheats::FlushGameThreadActions();
 			if (bHasEvidence) Cheats::TickPendingEvidence();
+			if (bHasArrests) Cheats::TickPendingArrests();
 		}
 
 		if (CVars.ESP)

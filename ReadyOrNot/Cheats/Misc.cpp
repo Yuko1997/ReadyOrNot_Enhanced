@@ -12,6 +12,16 @@ namespace
 	UWorld* g_PendingEvidenceWorld = nullptr;
 	uint64_t g_LastEvidencePickupMs = 0;
 
+	struct PendingArrestEntry
+	{
+		AReadyOrNotCharacter* Target = nullptr;
+		uint64_t EnqueuedMs = 0;
+	};
+	std::mutex g_PendingArrestMutex;
+	std::vector<PendingArrestEntry> g_PendingArrests;
+	UWorld* g_PendingArrestWorld = nullptr;
+	uint64_t g_LastPendingArrestCheckMs = 0;
+
 	void SafePickupEvidence(AReadyOrNotCharacter* LocalChar, ABaseWeapon* Weapon)
 	{
 		if (!LocalChar || !Weapon) return;
@@ -51,18 +61,340 @@ namespace
 		}
 	}
 
-	void SafeArrestCharacter(AReadyOrNotCharacter* LocalChar, AReadyOrNotCharacter* TargetChar)
+	AZipcuffs* SafeGetLocalZipcuffs(AReadyOrNotCharacter* LocalChar)
 	{
-		if (!LocalChar || !TargetChar) return;
+		if (!LocalChar || !Utils::IsValidActor(LocalChar)) return nullptr;
 		__try
 		{
+			UInventoryComponent* Inv = LocalChar->InventoryComp;
+			if (!Inv || IsBadReadPtr(Inv, sizeof(void*)) || !UKismetSystemLibrary::IsValid(Inv))
+				return nullptr;
+
+			UClass* ZipcuffsClass = AZipcuffs::StaticClass();
+			ABaseItem* Item = Inv->GetInventoryItemOfClass(ZipcuffsClass, true);
+			if (!Item)
+				Item = Inv->GetInventoryItemOfClass(ZipcuffsClass, false);
+
+			if (!Item)
+			{
+				TArray<ABaseItem*> Items = Inv->GetInventoryItems();
+				const int32 Count = Items.Num();
+				for (int32 i = 0; i < Count; ++i)
+				{
+					ABaseItem* Candidate = Items[i];
+					if (Candidate && Utils::IsValidActor(Candidate) && Candidate->IsA(ZipcuffsClass))
+					{
+						Item = Candidate;
+						break;
+					}
+				}
+			}
+
+			return (Item && Utils::IsValidActor(Item)) ? static_cast<AZipcuffs*>(Item) : nullptr;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] GetLocalZipcuffs exception 0x%08X", GetExceptionCode());
+			return nullptr;
+		}
+	}
+
+	void SafeSurrenderCharacter(ACyberneticCharacter* CyberChar)
+	{
+		if (!CyberChar || !CyberChar->VTable) return;
+		__try
+		{
+			if (CyberChar->IsArrestedOrSurrendered() || CyberChar->bSurrendered || CyberChar->bSurrenderComplete ||
+				CyberChar->IsDeadOrUnconscious() || CyberChar->IsIncapacitated())
+				return;
+
+			CyberChar->Surrender();
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SurrenderCharacter exception 0x%08X (target=%p)", GetExceptionCode(), (void*)CyberChar);
+		}
+	}
+
+	bool IsValidInfoActor(AActor* Actor)
+	{
+		if (!Actor || IsBadReadPtr(Actor, sizeof(void*))) return false;
+		if (!Actor->VTable || !Actor->Class) return false;
+		if (Actor->bActorIsBeingDestroyed) return false;
+		return true;
+	}
+
+	AScoringManager* SafeFindScoringManager()
+	{
+		__try
+		{
+			AScoringManager* Mgr = AScoringManager::Get();
+			if (IsValidInfoActor(Mgr))
+				return Mgr;
+
+			UWorld* World = GVars.World;
+			if (!World || !World->VTable || !World->PersistentLevel || !World->PersistentLevel->VTable)
+				return nullptr;
+
+			TArray<AActor*>& Actors = World->PersistentLevel->Actors;
+			const int32 Count = Actors.Num();
+			if (Count > 0 && Count < 100000)
+			{
+				for (int32 i = 0; i < Count; ++i)
+				{
+					AActor* Actor = Actors[i];
+					if (IsValidInfoActor(Actor) && Actor->IsA(AScoringManager::StaticClass()))
+						return static_cast<AScoringManager*>(Actor);
+				}
+			}
+			return nullptr;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] FindScoringManager exception 0x%08X", GetExceptionCode());
+			return nullptr;
+		}
+	}
+
+	bool HasScoringEntryInManager(AScoringManager* ScoringMgr, UScoringComponent* Comp)
+	{
+		if (!ScoringMgr || !Comp) return false;
+		__try
+		{
+			const TArray<FScoreGroup>& Groups = ScoringMgr->ObjectiveScoreGroups;
+			const int32 GroupCount = Groups.Num();
+			if (GroupCount <= 0 || GroupCount > 1024) return false;
+
+			for (int32 g = 0; g < GroupCount; ++g)
+			{
+				const TArray<FScoreData>& Scores = Groups[g].Scores;
+				const int32 ScoreCount = Scores.Num();
+				if (ScoreCount <= 0 || ScoreCount > 4096) continue;
+
+				for (int32 i = 0; i < ScoreCount; ++i)
+				{
+					if (Scores[i].FromScoringComponent == Comp && Scores[i].Bonuses.Num() > 0)
+						return true;
+				}
+			}
+			return false;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] HasScoringEntryInManager exception 0x%08X (comp=%p)", GetExceptionCode(), (void*)Comp);
+			return false;
+		}
+	}
+
+	bool HasInitializedScoringBonuses(ACyberneticCharacter* CyberChar)
+	{
+		if (!CyberChar || !CyberChar->VTable) return false;
+		UScoringComponent* Comp = nullptr;
+		__try
+		{
+			Comp = CyberChar->ScoringComponent;
+			if (!Comp || IsBadReadPtr(Comp, sizeof(void*)) || !UKismetSystemLibrary::IsValid(Comp))
+				return false;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] HasInitializedScoringBonuses exception 0x%08X (target=%p)", GetExceptionCode(), (void*)CyberChar);
+			return false;
+		}
+
+		AScoringManager* ScoringMgr = SafeFindScoringManager();
+		if (ScoringMgr)
+			return HasScoringEntryInManager(ScoringMgr, Comp);
+
+		__try
+		{
+			return Comp->ScoringData.Bonuses.Num() > 0;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] HasInitializedScoringBonuses fallback exception 0x%08X (target=%p)", GetExceptionCode(), (void*)CyberChar);
+			return false;
+		}
+	}
+
+	FText SafeGetEmptyText()
+	{
+		FText Result{};
+		__try
+		{
+			Result = UKismetTextLibrary::GetEmptyText();
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] GetEmptyText exception 0x%08X", GetExceptionCode());
+		}
+		return Result;
+	}
+
+	void SafeGiveAllScoresRaw(AScoringManager* ScoringMgr, UScoringComponent* Comp, const FText* EmptyText)
+	{
+		if (!ScoringMgr || !Comp || !EmptyText || !EmptyText->TextData) return;
+		__try
+		{
+			ScoringMgr->GiveAllScores(Comp, true, false, *EmptyText, 0.0f, -1);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] GiveAllScores exception 0x%08X (comp=%p)", GetExceptionCode(), (void*)Comp);
+		}
+	}
+
+	UScoringComponent* GetLiveScoringComponent(ACyberneticCharacter* CyberChar)
+	{
+		if (!CyberChar || !CyberChar->VTable) return nullptr;
+		__try
+		{
+			if (CyberChar->IsDeadOrUnconscious() || CyberChar->IsIncapacitated())
+				return nullptr;
+
+			UScoringComponent* Comp = CyberChar->ScoringComponent;
+			if (!Comp || IsBadReadPtr(Comp, sizeof(void*)) || !UKismetSystemLibrary::IsValid(Comp))
+				return nullptr;
+
+			return Comp;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] GetLiveScoringComponent exception 0x%08X (target=%p)", GetExceptionCode(), (void*)CyberChar);
+			return nullptr;
+		}
+	}
+
+	void MarkManagerBonusesGiven(
+		AScoringManager* ScoringMgr,
+		UScoringComponent* Comp,
+		int32* OutBonuses,
+		int32* OutEnabled,
+		int32* OutGiven,
+		int32* OutGivenScore,
+		int32* OutEnabledScore)
+	{
+		*OutBonuses = 0;
+		*OutEnabled = 0;
+		*OutGiven = 0;
+		*OutGivenScore = 0;
+		*OutEnabledScore = 0;
+		if (!ScoringMgr || !Comp) return;
+
+		__try
+		{
+			TArray<FScoreGroup>& Groups = ScoringMgr->ObjectiveScoreGroups;
+			const int32 GroupCount = Groups.Num();
+			if (GroupCount <= 0 || GroupCount > 1024) return;
+
+			for (int32 g = 0; g < GroupCount; ++g)
+			{
+				TArray<FScoreData>& Scores = Groups[g].Scores;
+				const int32 ScoreCount = Scores.Num();
+				if (ScoreCount <= 0 || ScoreCount > 4096) continue;
+
+				for (int32 i = 0; i < ScoreCount; ++i)
+				{
+					FScoreData& Data = Scores[i];
+					if (Data.FromScoringComponent != Comp) continue;
+
+					TArray<FScoreBonus>& Bonuses = Data.Bonuses;
+					const int32 BonusCount = Bonuses.Num();
+					if (BonusCount <= 0 || BonusCount > 256) continue;
+
+					for (int32 b = 0; b < BonusCount; ++b)
+					{
+						FScoreBonus& Bonus = Bonuses[b];
+						++(*OutBonuses);
+						if (Bonus.bEnabled)
+						{
+							++(*OutEnabled);
+							*OutEnabledScore += Bonus.Score;
+							if (!Bonus.bGiven)
+								Bonus.bGiven = 1;
+							++(*OutGiven);
+							*OutGivenScore += Bonus.Score;
+						}
+						else if (Bonus.bGiven)
+						{
+							++(*OutGiven);
+						}
+					}
+				}
+			}
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] MarkManagerBonusesGiven exception 0x%08X (comp=%p)", GetExceptionCode(), (void*)Comp);
+		}
+	}
+
+	void SafeEnsureLiveArrestScore(ACyberneticCharacter* CyberChar)
+	{
+		UScoringComponent* Comp = GetLiveScoringComponent(CyberChar);
+		if (!Comp)
+			return;
+
+		AScoringManager* ScoringMgr = SafeFindScoringManager();
+		if (!ScoringMgr)
+		{
+			DX12::Log("[ArrestScore] ScoringManager not found (target=%p)", (void*)CyberChar);
+			return;
+		}
+
+		const FText EmptyText = SafeGetEmptyText();
+		if (EmptyText.TextData)
+			SafeGiveAllScoresRaw(ScoringMgr, Comp, &EmptyText);
+
+		int32 BonusCount = 0;
+		int32 EnabledCount = 0;
+		int32 GivenCount = 0;
+		int32 GivenScore = 0;
+		int32 EnabledScore = 0;
+		MarkManagerBonusesGiven(ScoringMgr, Comp, &BonusCount, &EnabledCount, &GivenCount, &GivenScore, &EnabledScore);
+
+		DX12::Log("[ArrestScore] target=%p bonuses=%d enabled=%d given=%d score=%d/%d",
+			(void*)CyberChar, BonusCount, EnabledCount, GivenCount, GivenScore, EnabledScore);
+	}
+
+	void SafeArrestCharacter(AReadyOrNotCharacter* LocalChar, AReadyOrNotCharacter* TargetChar, AZipcuffs* Zipcuffs)
+	{
+		if (!LocalChar || !TargetChar) return;
+		bool bIsCyber = false;
+		__try
+		{
+			bIsCyber = TargetChar->IsA(ACyberneticCharacter::StaticClass());
+			if (bIsCyber)
+			{
+				ACyberneticCharacter* CyberChar = static_cast<ACyberneticCharacter*>(TargetChar);
+				if (!CyberChar->IsSurrendered() && !CyberChar->bSurrendered)
+					CyberChar->Surrender();
+
+				CyberChar->bSurrendered = true;
+				CyberChar->bSurrenderComplete = true;
+			}
+
+			TargetChar->bArrestedAsRagdoll = false;
 			TargetChar->Arrest(LocalChar);
-			TargetChar->ArrestComplete(LocalChar, nullptr);
-			LocalChar->Server_ReportToTOC(TargetChar, false, false);
+			TargetChar->ArrestComplete(LocalChar, Zipcuffs);
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
 			DX12::Log("[SEH] ArrestCharacter exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetChar);
+			return;
+		}
+
+		if (bIsCyber)
+			SafeEnsureLiveArrestScore(static_cast<ACyberneticCharacter*>(TargetChar));
+
+		__try
+		{
+			if (!TargetChar->HasBeenReported())
+				LocalChar->Server_ReportToTOC(TargetChar, false, false);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ArrestCharacter ReportToTOC exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetChar);
 		}
 	}
 }
@@ -313,6 +645,12 @@ void Cheats::ArrestAll(ETeam Team)
 	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
 	if (Actors.empty()) return;
 
+	AZipcuffs* Zipcuffs = SafeGetLocalZipcuffs(GVars.ReadyOrNotChar);
+	const uint64_t NowMs = GetTickCount64();
+	int ImmediateCount = 0;
+	int DeferredCount = 0;
+	std::vector<AReadyOrNotCharacter*> ToDefer;
+
 	for (AActor* Actor : Actors)
 	{
 		if (!Actor || !Utils::IsValidActor(Actor) || Actor == GVars.ReadyOrNotChar) continue;
@@ -323,16 +661,163 @@ void Cheats::ArrestAll(ETeam Team)
 		{
 			AReadyOrNotCharacter* Char = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
 			if (!Char || !Char->VTable) continue;
-			if (Char->IsDeadOrUnconscious())
+
+			if (Char->IsDeadOrUnconscious() || Char->IsIncapacitated())
 			{
-				SafeReportToTOC(GVars.ReadyOrNotChar, Char);
+				if (!Char->HasBeenReported())
+					SafeReportToTOC(GVars.ReadyOrNotChar, Char);
 				continue;
 			}
 
-			if (Char->IsArrested()) continue;
+			if (Char->IsArrested())
+			{
+				if (Char->IsA(ACyberneticCharacter::StaticClass()))
+					SafeEnsureLiveArrestScore(static_cast<ACyberneticCharacter*>(Char));
+				if (!Char->HasBeenReported())
+					SafeReportToTOC(GVars.ReadyOrNotChar, Char);
+				continue;
+			}
 
-			SafeArrestCharacter(GVars.ReadyOrNotChar, Char);
+			if (Char->IsA(ACyberneticCharacter::StaticClass()))
+			{
+				ACyberneticCharacter* CyberChar = static_cast<ACyberneticCharacter*>(Char);
+				if (!HasInitializedScoringBonuses(CyberChar))
+				{
+					SafeSurrenderCharacter(CyberChar);
+					ToDefer.push_back(Char);
+					++DeferredCount;
+					continue;
+				}
+			}
+
+			SafeArrestCharacter(GVars.ReadyOrNotChar, Char, Zipcuffs);
+			++ImmediateCount;
 		}
+	}
+
+	if (!ToDefer.empty())
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingArrestMutex);
+		if (g_PendingArrestWorld != GVars.World)
+		{
+			g_PendingArrests.clear();
+			g_PendingArrestWorld = GVars.World;
+		}
+
+		for (AReadyOrNotCharacter* Target : ToDefer)
+		{
+			bool bExists = false;
+			for (const PendingArrestEntry& Entry : g_PendingArrests)
+			{
+				if (Entry.Target == Target)
+				{
+					bExists = true;
+					break;
+				}
+			}
+			if (!bExists)
+				g_PendingArrests.push_back({ Target, NowMs });
+		}
+
+		g_LastPendingArrestCheckMs = 0;
+		g_HasPendingArrests.store(!g_PendingArrests.empty(), std::memory_order_release);
+	}
+
+	DX12::Log("[ArrestAll] team=%d zipcuffs=%p mgr=%p immediate=%d deferred=%d", (int)Team, (void*)Zipcuffs, (void*)SafeFindScoringManager(), ImmediateCount, DeferredCount);
+}
+
+void Cheats::TickPendingArrests()
+{
+	std::vector<PendingArrestEntry> Snapshot;
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingArrestMutex);
+		if (g_PendingArrests.empty() || Utils::bIsLoading || !GVars.World ||
+			GVars.World != g_PendingArrestWorld || !GVars.PlayerController ||
+			!GVars.PlayerController->HasAuthority() || !GVars.ReadyOrNotChar ||
+			!Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			g_PendingArrests.clear();
+			g_PendingArrestWorld = nullptr;
+			g_HasPendingArrests.store(false, std::memory_order_release);
+			return;
+		}
+
+		const uint64_t NowMs = GetTickCount64();
+		if (g_LastPendingArrestCheckMs != 0 && (NowMs - g_LastPendingArrestCheckMs) < 100)
+			return;
+		g_LastPendingArrestCheckMs = NowMs;
+
+		Snapshot.swap(g_PendingArrests);
+	}
+
+	const uint64_t NowMs = GetTickCount64();
+	std::vector<AReadyOrNotCharacter*> Ready;
+	std::vector<PendingArrestEntry> Keep;
+
+	for (const PendingArrestEntry& Entry : Snapshot)
+	{
+		AReadyOrNotCharacter* Target = Entry.Target;
+		if (!Target || !Utils::IsValidActor(Target) || !Target->VTable)
+			continue;
+
+		if (Target->IsDeadOrUnconscious() || Target->IsIncapacitated())
+		{
+			if (!Target->HasBeenReported())
+				SafeReportToTOC(GVars.ReadyOrNotChar, Target);
+			continue;
+		}
+
+		if (Target->IsArrested())
+		{
+			if (Target->IsA(ACyberneticCharacter::StaticClass()))
+				SafeEnsureLiveArrestScore(static_cast<ACyberneticCharacter*>(Target));
+			if (!Target->HasBeenReported())
+				SafeReportToTOC(GVars.ReadyOrNotChar, Target);
+			continue;
+		}
+
+		const bool bScoringReady = !Target->IsA(ACyberneticCharacter::StaticClass()) ||
+			HasInitializedScoringBonuses(static_cast<ACyberneticCharacter*>(Target));
+		if (bScoringReady || (NowMs - Entry.EnqueuedMs) >= 3000)
+			Ready.push_back(Target);
+		else
+			Keep.push_back(Entry);
+	}
+
+	if (!Ready.empty())
+	{
+		AZipcuffs* Zipcuffs = SafeGetLocalZipcuffs(GVars.ReadyOrNotChar);
+		for (AReadyOrNotCharacter* Target : Ready)
+		{
+			if (Target && Utils::IsValidActor(Target) && Target->VTable)
+				SafeArrestCharacter(GVars.ReadyOrNotChar, Target, Zipcuffs);
+		}
+		DX12::Log("[ArrestAll] TickPendingArrests processed=%zu remaining=%zu zipcuffs=%p", Ready.size(), Keep.size(), (void*)Zipcuffs);
+	}
+
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingArrestMutex);
+		if (g_PendingArrestWorld != GVars.World)
+		{
+			g_PendingArrests.clear();
+			g_HasPendingArrests.store(false, std::memory_order_release);
+			return;
+		}
+		for (const PendingArrestEntry& Entry : Keep)
+		{
+			bool bExists = false;
+			for (const PendingArrestEntry& Existing : g_PendingArrests)
+			{
+				if (Existing.Target == Entry.Target)
+				{
+					bExists = true;
+					break;
+				}
+			}
+			if (!bExists)
+				g_PendingArrests.push_back(Entry);
+		}
+		g_HasPendingArrests.store(!g_PendingArrests.empty(), std::memory_order_release);
 	}
 }
 
@@ -775,11 +1260,7 @@ void Cheats::SurrenderAll(ETeam Team)
 			if (!Actor->IsA(ACyberneticCharacter::StaticClass())) continue;
 			ACyberneticCharacter* CyberChar = reinterpret_cast<ACyberneticCharacter*>(Actor);
 			if (!CyberChar || !CyberChar->VTable) continue;
-			if (CyberChar->IsArrestedOrSurrendered() || CyberChar->bSurrendered || CyberChar->bSurrenderComplete ||
-				CyberChar->IsDeadOrUnconscious() || CyberChar->IsIncapacitated())
-				continue;
-
-			CyberChar->Surrender();
+			SafeSurrenderCharacter(CyberChar);
 		}
 	}
 }

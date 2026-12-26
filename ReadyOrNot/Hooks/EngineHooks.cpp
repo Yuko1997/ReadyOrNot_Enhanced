@@ -545,6 +545,18 @@ DWORD MainThread(HMODULE hModule)
 	FILE* Dummy;
 	freopen_s(&Dummy, "CONOUT$", "w", stdout);
 
+	HANDLE hConsoleIn = GetStdHandle(STD_INPUT_HANDLE);
+	if (hConsoleIn && hConsoleIn != INVALID_HANDLE_VALUE)
+	{
+		DWORD Mode = 0;
+		if (GetConsoleMode(hConsoleIn, &Mode))
+		{
+			Mode &= ~ENABLE_QUICK_EDIT_MODE;
+			Mode |= ENABLE_EXTENDED_FLAGS;
+			SetConsoleMode(hConsoleIn, Mode);
+		}
+	}
+
 	std::cout << "Cheat Injecting...\n";
 	DX12::Log("[Init] MainThread start");
 
