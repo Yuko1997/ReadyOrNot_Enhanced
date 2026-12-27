@@ -61,8 +61,11 @@ namespace
 		SanitizeColor(ESPSettings.SuspectColor);
 		SanitizeColor(ESPSettings.CivilianColor);
 		SanitizeColor(ESPSettings.DeadColor);
+		SanitizeColor(ESPSettings.DownedUnsecuredColor);
 		SanitizeColor(ESPSettings.TeamColor);
 		SanitizeColor(ESPSettings.ArrestColor);
+		SanitizeColor(ESPSettings.SurrenderedColor);
+		SanitizeColor(ESPSettings.DroppedWeaponColor);
 		SanitizeColor(ESPSettings.TargetSuspectColor);
 		SanitizeColor(ESPSettings.ObjectiveActiveColor);
 		SanitizeColor(ESPSettings.ObjectiveCompletedColor);
@@ -95,7 +98,13 @@ namespace
 			if (Slash)
 			{
 				*(Slash + 1) = 0;
-				return std::string(Path) + "ReadyOrNot_Settings.ini";
+				std::string Dir(Path);
+				// Share ReadyOrNot_Settings.ini across shadow-copy hot-reloads in <OutDir>\hotload\.
+				const char* Suffix = "hotload\\";
+				const size_t SuffixLen = 8;
+				if (Dir.size() >= SuffixLen && _stricmp(Dir.c_str() + Dir.size() - SuffixLen, Suffix) == 0)
+					Dir.resize(Dir.size() - SuffixLen);
+				return Dir + "ReadyOrNot_Settings.ini";
 			}
 		}
 
@@ -128,6 +137,7 @@ std::string SerializeSettings()
 	PUT_B("esp", ShowTeam, ESPSettings.ShowTeam);
 	PUT_B("esp", ShowBox, ESPSettings.ShowBox);
 	PUT_B("esp", ShowTraps, ESPSettings.ShowTraps);
+	PUT_B("esp", ShowDroppedWeapons, ESPSettings.ShowDroppedWeapons);
 	PUT_B("esp", ShowObjectives, ESPSettings.ShowObjectives);
 	PUT_B("esp", ShowEnemyDistance, ESPSettings.ShowEnemyDistance);
 	PUT_B("esp", ShowEnemyName, ESPSettings.ShowEnemyName);
@@ -136,8 +146,11 @@ std::string SerializeSettings()
 	PUT_V4("esp", SuspectColor, ESPSettings.SuspectColor);
 	PUT_V4("esp", CivilianColor, ESPSettings.CivilianColor);
 	PUT_V4("esp", DeadColor, ESPSettings.DeadColor);
+	PUT_V4("esp", DownedUnsecuredColor, ESPSettings.DownedUnsecuredColor);
 	PUT_V4("esp", TeamColor, ESPSettings.TeamColor);
 	PUT_V4("esp", ArrestColor, ESPSettings.ArrestColor);
+	PUT_V4("esp", SurrenderedColor, ESPSettings.SurrenderedColor);
+	PUT_V4("esp", DroppedWeaponColor, ESPSettings.DroppedWeaponColor);
 	PUT_V4("esp", TargetSuspectColor, ESPSettings.TargetSuspectColor);
 	PUT_V4("esp", ObjectiveActiveColor, ESPSettings.ObjectiveActiveColor);
 	PUT_V4("esp", ObjectiveCompletedColor, ESPSettings.ObjectiveCompletedColor);
@@ -335,6 +348,7 @@ void ConfigManager::LoadSettings()
 	GetBool("esp.ShowTeam", ESPSettings.ShowTeam);
 	GetBool("esp.ShowBox", ESPSettings.ShowBox);
 	GetBool("esp.ShowTraps", ESPSettings.ShowTraps);
+	GetBool("esp.ShowDroppedWeapons", ESPSettings.ShowDroppedWeapons);
 	GetBool("esp.ShowObjectives", ESPSettings.ShowObjectives);
 	GetBool("esp.ShowEnemyDistance", ESPSettings.ShowEnemyDistance);
 	GetBool("esp.ShowEnemyName", ESPSettings.ShowEnemyName);
@@ -343,8 +357,11 @@ void ConfigManager::LoadSettings()
 	GetVec4("esp.SuspectColor", ESPSettings.SuspectColor);
 	GetVec4("esp.CivilianColor", ESPSettings.CivilianColor);
 	GetVec4("esp.DeadColor", ESPSettings.DeadColor);
+	GetVec4("esp.DownedUnsecuredColor", ESPSettings.DownedUnsecuredColor);
 	GetVec4("esp.TeamColor", ESPSettings.TeamColor);
 	GetVec4("esp.ArrestColor", ESPSettings.ArrestColor);
+	GetVec4("esp.SurrenderedColor", ESPSettings.SurrenderedColor);
+	GetVec4("esp.DroppedWeaponColor", ESPSettings.DroppedWeaponColor);
 	GetVec4("esp.TargetSuspectColor", ESPSettings.TargetSuspectColor);
 	GetVec4("esp.ObjectiveActiveColor", ESPSettings.ObjectiveActiveColor);
 	GetVec4("esp.ObjectiveCompletedColor", ESPSettings.ObjectiveCompletedColor);

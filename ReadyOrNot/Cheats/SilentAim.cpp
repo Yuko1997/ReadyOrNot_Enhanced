@@ -31,24 +31,44 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire)
 	if (!((AReadyOrNotCharacter*)TargetActor)->Mesh) return;
 	FVector TargetLocation = ((AReadyOrNotCharacter*)TargetActor)->Mesh->GetBoneTransform(BoneName, ERelativeTransformSpace::RTS_World).Translation;
 
+	const FVector MuzzleLocation = bIsServerOnFire ?
+		static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams)->SpawnLoc :
+		static_cast<Params::BaseMagazineWeapon_OnFire*>(FireParams)->SpawnLoc;
+
+	const FVector DirectionVec = TargetLocation - MuzzleLocation;
+	const double Dist = std::sqrt(DirectionVec.X * DirectionVec.X + DirectionVec.Y * DirectionVec.Y + DirectionVec.Z * DirectionVec.Z);
+	if (Dist <= 1e-3)
+		return;
+
+	const FVector DirUnit(DirectionVec.X / Dist, DirectionVec.Y / Dist, DirectionVec.Z / Dist);
+	const FRotator AimRot = UKismetMathLibrary::Conv_VectorToRotator(DirUnit);
+
 	if (SilentAimSettings.MagicBullet)
 	{
+		const double OffsetCm = (Dist > 1.0) ? ((Dist * 0.5 < 12.0) ? (Dist * 0.5) : 12.0) : 0.0;
+		const FVector NewSpawnLoc(
+			TargetLocation.X - DirUnit.X * OffsetCm,
+			TargetLocation.Y - DirUnit.Y * OffsetCm,
+			TargetLocation.Z - DirUnit.Z * OffsetCm);
+
 		if (bIsServerOnFire)
-			static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams)->SpawnLoc = TargetLocation;
+		{
+			auto* P = static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams);
+			P->SpawnLoc = NewSpawnLoc;
+			P->Direction = AimRot;
+		}
 		else
-			static_cast<Params::BaseMagazineWeapon_OnFire*>(FireParams)->SpawnLoc = TargetLocation;
+		{
+			auto* P = static_cast<Params::BaseMagazineWeapon_OnFire*>(FireParams);
+			P->SpawnLoc = NewSpawnLoc;
+			P->Direction = AimRot;
+		}
 	}
 	else
 	{
-		FVector MuzzleLocation = bIsServerOnFire ? 
-			static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams)->SpawnLoc : 
-			static_cast<Params::BaseMagazineWeapon_OnFire*>(FireParams)->SpawnLoc;
-			
-		FVector DirectionVec = TargetLocation - MuzzleLocation;
-
 		if (bIsServerOnFire)
-			static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams)->Direction = UKismetMathLibrary::Conv_VectorToRotator(DirectionVec);
+			static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams)->Direction = AimRot;
 		else
-			static_cast<Params::BaseMagazineWeapon_OnFire*>(FireParams)->Direction = UKismetMathLibrary::Conv_VectorToRotator(DirectionVec);
+			static_cast<Params::BaseMagazineWeapon_OnFire*>(FireParams)->Direction = AimRot;
 	}
 }

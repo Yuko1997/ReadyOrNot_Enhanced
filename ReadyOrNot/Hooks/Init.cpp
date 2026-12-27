@@ -199,6 +199,8 @@ bool HookPresentLocal()
 		if (!vTable)
 		{
 			printf("[ERROR] Failed to get SwapChain vTable...\n");
+			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
+			UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
 			return false;
 		}
 
@@ -209,6 +211,7 @@ bool HookPresentLocal()
 		MH_EnableHook(Engine::PresentAddr);
 
 		if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
+		UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
 
 		Engine::pSwapChain->Release(); Engine::pSwapChain = nullptr;
 		if (Engine::pContext) { Engine::pContext->Release(); Engine::pContext = nullptr; }
@@ -232,6 +235,7 @@ bool HookPresentLocal()
 			{
 				printf("[ERROR] Failed to get SwapChain vTable...\n");
 				if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
+				UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
 				if (dummySwapChain) dummySwapChain->Release();
 				if (dummyContext) dummyContext->Release();
 				if (dummyDevice) dummyDevice->Release();
@@ -245,6 +249,7 @@ bool HookPresentLocal()
 			MH_EnableHook(Engine::PresentAddr);
 
 			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
+			UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
 
 			dummySwapChain->Release();
 			if (dummyContext) dummyContext->Release();
@@ -256,6 +261,7 @@ bool HookPresentLocal()
 		{
 			printf("[ERROR] D3D11CreateDeviceAndSwapChain failed...\n");
 			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
+			UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
 
 			if (dummySwapChain) dummySwapChain->Release();
 			if (dummyContext) dummyContext->Release();

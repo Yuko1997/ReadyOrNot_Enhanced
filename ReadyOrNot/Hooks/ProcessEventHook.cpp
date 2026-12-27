@@ -271,19 +271,23 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 						if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
 						{
 							Target->CharacterHealth->bEnableIncapacitation = 1;
-							Target->CharacterHealth->IncapacitationHealthMultiplier = 1.05f;
 						}
 
 						const float CurHealth = Target->GetCurrentHealth();
 						if (CurHealth - P->BaseDamage <= 1.0f)
 						{
-							P->BaseDamage = (CurHealth > 5.0f) ? (CurHealth - 5.0f) : 0.0f;
-							if (P->BaseDamage == 0.0f)
+							if (CurHealth > 2.0f)
 							{
+								P->BaseDamage = CurHealth - 1.0f;
+							}
+							else
+							{
+								P->BaseDamage = 0.0f;
 								if (GVars.PlayerController && GVars.PlayerController->HasAuthority())
 									Target->Incapacitate();
 								else
 									Target->Server_Incapacitate();
+								Target->bGodMode = true;
 							}
 						}
 					}
@@ -304,7 +308,6 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 						else if (!Target->IsDeadOrUnconscious() && Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
 						{
 							Target->CharacterHealth->bEnableIncapacitation = 1;
-							Target->CharacterHealth->IncapacitationHealthMultiplier = 1.05f;
 						}
 					}
 				}

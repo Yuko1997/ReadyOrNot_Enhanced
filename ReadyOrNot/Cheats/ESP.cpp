@@ -126,6 +126,8 @@ namespace
 		ImVec2 Center;
 		float Radius;
 		ImU32 Color;
+		bool bFilled = true;
+		float Thickness = 1.5f;
 	};
 
 	struct EspText
@@ -240,6 +242,58 @@ namespace
 				continue;
 			}
 
+			if (ESPSettings.ShowDroppedWeapons && Actor->IsA(ABaseWeapon::StaticClass()))
+			{
+				ABaseWeapon* Weapon = static_cast<ABaseWeapon*>(Actor);
+				if (!Weapon->bInInventory && Weapon->Owner == nullptr && Weapon->GetAttachParentActor() == nullptr)
+				{
+					bool bAlreadyCollected = false;
+					UEvidenceComponent* Ev = Weapon->EvidenceComponent;
+					if (Ev && !IsBadReadPtr(Ev, sizeof(void*)) && Ev->VTable && UKismetSystemLibrary::IsValid(Ev))
+					{
+						const EEvidenceActorState State = Ev->GetEvidenceState();
+						if (Ev->IsEvidenceCollected() ||
+							(State != EEvidenceActorState::Unclaimed && State != EEvidenceActorState::Dropped))
+						{
+							bAlreadyCollected = true;
+						}
+					}
+
+					if (!bAlreadyCollected)
+					{
+						const FVector WeaponLoc = Weapon->K2_GetActorLocation();
+						if (!bHasPov || PovLoc.GetDistanceTo(WeaponLoc) <= 15000.0f)
+						{
+							ImVec2 WeaponScreen;
+							if (ProjectToImGui(WeaponLoc, WeaponScreen, false))
+							{
+								const ImU32 WeaponColor = Utils::ConvertImVec4toU32(ESPSettings.DroppedWeaponColor);
+								std::string Label;
+								if (Weapon->ItemName.TextData)
+									Label = Weapon->ItemName.ToString();
+								if (Label.empty())
+									Label = Localization::T("DROPPED_WEAPON");
+
+								if (bHasPov)
+								{
+									const float DistM = PovLoc.GetDistanceToInMeters(WeaponLoc);
+									if (DistM >= 0.0f)
+									{
+										char Buf[64];
+										snprintf(Buf, sizeof(Buf), " (%.1fm)", DistM);
+										Label += Buf;
+									}
+								}
+
+								Out.Circles.push_back({ WeaponScreen, 3.0f, WeaponColor, true, 1.5f });
+								Out.Texts.push_back({ ImVec2(WeaponScreen.x + 6.0f, WeaponScreen.y - 6.0f), WeaponColor, std::move(Label) });
+							}
+						}
+					}
+				}
+				continue;
+			}
+
 			AReadyOrNotCharacter* TargetActor = nullptr;
 			bool bIsSuspect = false;
 			bool bIsSwat = false;
@@ -276,21 +330,46 @@ namespace
 			if (!bIsSwat && TargetActor->IsSuspect())
 				bIsSuspect = true;
 
-			ImU32 RenderColor = bIsSuspect
-				? Utils::ConvertImVec4toU32(ESPSettings.SuspectColor)
-				: Utils::ConvertImVec4toU32(ESPSettings.CivilianColor);
+			ImVec4 RenderColorVec = bIsSuspect
+				? ESPSettings.SuspectColor
+				: ESPSettings.CivilianColor;
 
 			if (bIsSuspect && Utils::IsTargetSuspect(TargetActor))
-				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.TargetSuspectColor);
+				RenderColorVec = ESPSettings.TargetSuspectColor;
 
 			if (bIsSwat)
-				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.TeamColor);
+				RenderColorVec = ESPSettings.TeamColor;
 
-			const bool bIsDead = TargetActor->IsDeadOrUnconscious() || TargetActor->IsIncapacitated();
-			if (bIsDead)
-				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.DeadColor);
-			else if (!bIsSwat && (TargetActor->IsArrestedOrSurrendered() || TargetActor->bIsBeingArrested))
-				RenderColor = Utils::ConvertImVec4toU32(ESPSettings.ArrestColor);
+			const bool bIsDeadOrIncap = TargetActor->IsDeadOrUnconscious() || TargetActor->IsIncapacitated();
+			const bool bIsArrested = !bIsSwat && (TargetActor->IsArrested() || TargetActor->IsArrestedAndDead() || TargetActor->IsArrestedAndIncapacitated());
+			const bool bIsReported = !bIsSwat && (TargetActor->HasBeenReported() || TargetActor->bHasBeenReported);
+			const bool bIsSurrendered = !bIsSwat && !bIsArrested && !bIsDeadOrIncap && (TargetActor->IsSurrendered() || TargetActor->bSurrendered || TargetActor->bIsBeingArrested);
+			const bool bIsSecured = !bIsSwat && (bIsDeadOrIncap ? (bIsArrested && bIsReported) : bIsArrested);
+
+			if (bIsDeadOrIncap)
+			{
+				if (bIsSecured)
+				{
+					RenderColorVec = ESPSettings.DeadColor;
+					RenderColorVec.w *= 0.55f;
+				}
+				else
+				{
+					RenderColorVec = ESPSettings.DownedUnsecuredColor;
+				}
+			}
+			else if (bIsArrested)
+			{
+				RenderColorVec = ESPSettings.ArrestColor;
+				RenderColorVec.w *= 0.55f;
+			}
+			else if (bIsSurrendered)
+			{
+				RenderColorVec = ESPSettings.SurrenderedColor;
+			}
+
+			const ImU32 RenderColor = Utils::ConvertImVec4toU32(RenderColorVec);
+			const float SkeletonThickness = bIsSecured ? 1.0f : 1.6f;
 
 			USkeletalMeshComponent* Mesh = TargetActor->Mesh;
 			if (!Mesh) continue;
@@ -298,19 +377,19 @@ namespace
 			const FVector ActorLocation = TargetActor->K2_GetActorLocation();
 			if (bHasPov && PovLoc.GetDistanceTo(ActorLocation) > 15000.0f) continue;
 
-			if ((ESPSettings.Bones || ESPSettings.ShowBox) && !bIsDead)
+			if (ESPSettings.Bones || ESPSettings.ShowBox)
 			{
 				if (Mesh->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones)
 					Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 				if (Mesh->bEnableUpdateRateOptimizations)
 					Mesh->bEnableUpdateRateOptimizations = false;
 
-				if (TargetActor->PrimaryActorTick.TickInterval > 0.0f)
+				if (!bIsDeadOrIncap && TargetActor->PrimaryActorTick.TickInterval > 0.0f)
 				{
 					if (bOnGameThread) TargetActor->SetActorTickInterval(0.0f);
 					else TargetActor->PrimaryActorTick.TickInterval = 0.0f;
 				}
-				if (TargetActor->CharacterMovement && TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval > 0.0f)
+				if (!bIsDeadOrIncap && TargetActor->CharacterMovement && TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval > 0.0f)
 				{
 					if (bOnGameThread) TargetActor->CharacterMovement->SetComponentTickIntervalAndCooldown(0.0f);
 					else TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval = 0.0f;
@@ -322,8 +401,8 @@ namespace
 				}
 			}
 
-			ImVec2 ActorScreen;
-			if (!ProjectToImGui(ActorLocation, ActorScreen, false)) continue;
+			ImVec2 ActorScreen{};
+			const bool bHasActorScreen = ProjectToImGui(ActorLocation, ActorScreen, false);
 
 			const bool bBone45IsHead = (Mesh->GetBoneName(45).ToString() == "Head");
 			const BonePair* Skeleton = bIsSuspect
@@ -369,6 +448,9 @@ namespace
 			bool bHasBox = false;
 			ImVec2 BoxMin{};
 			ImVec2 BoxMax{};
+			bool bHasHeadCircle = false;
+			ImVec2 HeadCircleCenter{};
+			float HeadCircleRadius = 0.0f;
 
 			if (ESPSettings.Bones || ESPSettings.ShowBox)
 			{
@@ -425,9 +507,32 @@ namespace
 							if (ChildBone.ScreenPos.y > BoxMax.y) BoxMax.y = ChildBone.ScreenPos.y;
 						}
 
+						if (s == 0)
+						{
+							const float dx = ChildBone.ScreenPos.x - ParentBone.ScreenPos.x;
+							const float dy = ChildBone.ScreenPos.y - ParentBone.ScreenPos.y;
+							const float NeckToHeadDist = std::sqrt(dx * dx + dy * dy);
+							HeadCircleRadius = NeckToHeadDist * 0.85f;
+							if (HeadCircleRadius < 3.5f) HeadCircleRadius = 3.5f;
+							if (HeadCircleRadius > 30.0f) HeadCircleRadius = 30.0f;
+							HeadCircleCenter = ImVec2(ChildBone.ScreenPos.x + dx * 0.30f, ChildBone.ScreenPos.y + dy * 0.30f);
+							bHasHeadCircle = true;
+
+							if (ESPSettings.Bones)
+								Out.Circles.push_back({ HeadCircleCenter, HeadCircleRadius, RenderColor, false, SkeletonThickness });
+
+							if (ESPSettings.ShowBox)
+							{
+								if (HeadCircleCenter.x - HeadCircleRadius < BoxMin.x) BoxMin.x = HeadCircleCenter.x - HeadCircleRadius;
+								if (HeadCircleCenter.y - HeadCircleRadius < BoxMin.y) BoxMin.y = HeadCircleCenter.y - HeadCircleRadius;
+								if (HeadCircleCenter.x + HeadCircleRadius > BoxMax.x) BoxMax.x = HeadCircleCenter.x + HeadCircleRadius;
+								if (HeadCircleCenter.y + HeadCircleRadius > BoxMax.y) BoxMax.y = HeadCircleCenter.y + HeadCircleRadius;
+							}
+						}
+
 						if (ESPSettings.Bones)
 						{
-							Out.Lines.push_back({ ParentBone.ScreenPos, ChildBone.ScreenPos, RenderColor, 1.5f });
+							Out.Lines.push_back({ ParentBone.ScreenPos, ChildBone.ScreenPos, RenderColor, SkeletonThickness });
 						}
 					}
 				}
@@ -435,35 +540,40 @@ namespace
 
 			if (ESPSettings.ShowBox && bHasBox)
 			{
-				Out.Rects.push_back({ BoxMin, BoxMax, RenderColor, 1.5f });
+				Out.Rects.push_back({ BoxMin, BoxMax, RenderColor, SkeletonThickness });
 			}
 
-			if (ESPSettings.ShowEnemyDistance && bHasPov)
+			const bool bHasTextAnchor = bHasActorScreen || bHasHeadCircle || bHasBox;
+			const ImVec2 TextAnchor = bHasActorScreen
+				? ActorScreen
+				: (bHasHeadCircle ? HeadCircleCenter : BoxMin);
+
+			if (bHasTextAnchor && ESPSettings.ShowEnemyDistance && bHasPov)
 			{
 				const float Distance = PovLoc.GetDistanceToInMeters(ActorLocation);
 				if (Distance >= 0.0f)
 				{
 					char DistanceText[32];
 					snprintf(DistanceText, sizeof(DistanceText), "%.1f m", Distance);
-					Out.Texts.push_back({ ImVec2(ActorScreen.x, ActorScreen.y + 35.0f), RenderColor, DistanceText });
+					Out.Texts.push_back({ ImVec2(TextAnchor.x, TextAnchor.y + 35.0f), RenderColor, DistanceText });
 				}
 			}
 
-			if (ESPSettings.ShowEnemyName && !bIsSwat)
+			if (bHasTextAnchor && ESPSettings.ShowEnemyName && !bIsSwat)
 			{
 				const std::string CharName = TargetActor->SpeechCharacterName.ToString();
 				if (!CharName.empty())
 				{
-					Out.Texts.push_back({ ImVec2(ActorScreen.x, ActorScreen.y - 20.0f), RenderColor, CharName });
+					Out.Texts.push_back({ ImVec2(TextAnchor.x, TextAnchor.y - 20.0f), RenderColor, CharName });
 				}
 			}
 
-			if (ESPSettings.ShowTeam && bIsPlayer && TargetActor->PlayerState && TargetActor->PlayerState->GetPlayerName())
+			if (bHasTextAnchor && ESPSettings.ShowTeam && bIsPlayer && TargetActor->PlayerState && TargetActor->PlayerState->GetPlayerName())
 			{
 				const std::string PlayerName = TargetActor->PlayerState->GetPlayerName().ToString();
 				if (!PlayerName.empty())
 				{
-					Out.Texts.push_back({ ImVec2(ActorScreen.x, ActorScreen.y + 50.0f), RenderColor, PlayerName });
+					Out.Texts.push_back({ ImVec2(TextAnchor.x, TextAnchor.y + 50.0f), RenderColor, PlayerName });
 				}
 			}
 		}
@@ -534,7 +644,12 @@ void Cheats::RenderESP()
 			DrawList->AddRect(Rect.Min, Rect.Max, Rect.Color, 0.0f, 0, Rect.Thickness);
 
 		for (const auto& Circle : Local.Circles)
-			DrawList->AddCircleFilled(Circle.Center, Circle.Radius, Circle.Color);
+		{
+			if (Circle.bFilled)
+				DrawList->AddCircleFilled(Circle.Center, Circle.Radius, Circle.Color);
+			else
+				DrawList->AddCircle(Circle.Center, Circle.Radius, Circle.Color, 0, Circle.Thickness);
+		}
 
 		for (const auto& Text : Local.Texts)
 			DrawList->AddText(Text.Pos, Text.Color, Text.Text.c_str());

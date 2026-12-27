@@ -502,6 +502,11 @@ void DX12::Shutdown()
 	g_InitFailed = false;
 	g_RenderDisabled = false;
 	g_QueueProbeAttempted = false;
+	g_FrameIndex = 0;
+	g_BufferCount = 0;
+	g_LastSignaledValue = 0;
+	g_SrvNext = 0;
+	g_SrvFreeSlots.clear();
 
 	ReleaseRenderTargets();
 

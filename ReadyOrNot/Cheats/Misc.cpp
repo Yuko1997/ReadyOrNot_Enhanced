@@ -11,6 +11,25 @@ namespace
 	std::atomic<bool> g_LobbyWeaponsPending{ false };
 	std::atomic<bool> g_NonLethalPending{ false };
 	uint64_t g_LastServerLowReadyMs = 0;
+
+	struct SavedNonLethalWeaponState
+	{
+		float DismembermentDamage = 0.0f;
+		float ArteryHitChance = 0.0f;
+	};
+
+	struct SavedNonLethalNpcState
+	{
+		uint8 bEnableIncapacitation = 0;
+		bool bHasHealth = false;
+		bool bGodMode = false;
+		std::vector<FName> HeadBones;
+	};
+
+	std::mutex g_NonLethalBackupMutex;
+	UWorld* g_NonLethalBackupWorld = nullptr;
+	std::unordered_map<ABaseMagazineWeapon*, SavedNonLethalWeaponState> g_SavedNonLethalWeapons;
+	std::unordered_map<AReadyOrNotCharacter*, SavedNonLethalNpcState> g_SavedNonLethalNpcs;
 	std::mutex g_PendingEvidenceMutex;
 	std::vector<ABaseWeapon*> g_PendingEvidence;
 	UWorld* g_PendingEvidenceWorld = nullptr;
@@ -604,6 +623,12 @@ void Cheats::ClearPendingWorldQueues()
 		g_PendingArrestWorld = nullptr;
 		g_LastPendingArrestCheckMs = 0;
 		g_HasPendingArrests.store(false, std::memory_order_release);
+	}
+	{
+		std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+		g_SavedNonLethalWeapons.clear();
+		g_SavedNonLethalNpcs.clear();
+		g_NonLethalBackupWorld = nullptr;
 	}
 }
 
@@ -1784,59 +1809,140 @@ namespace
 		SafeUnlockAndResetLobbyChar(GVars.ReadyOrNotChar, bWorldChanged, bDisableEquipChanged, DisableEquipBefore, VolumeChangedCount, VolumeCount);
 	}
 
-	void SafePatchNonLethalWeapon(AReadyOrNotCharacter* LocalChar)
+	bool SafeReadAndPatchNonLethalWeapon(
+		AReadyOrNotCharacter* LocalChar,
+		ABaseMagazineWeapon** OutGun,
+		SavedNonLethalWeaponState* OutOrig)
 	{
-		if (!LocalChar || !Utils::IsValidActor(LocalChar)) return;
+		if (OutGun) *OutGun = nullptr;
+		if (!LocalChar || !Utils::IsValidActor(LocalChar)) return false;
 		__try
 		{
 			ABaseMagazineWeapon* Gun = LocalChar->GetEquippedWeapon();
-			if (!Gun || IsBadReadPtr(Gun, sizeof(void*)) || !Gun->VTable) return;
+			if (!Gun || IsBadReadPtr(Gun, sizeof(void*)) || !Gun->VTable) return false;
+
+			if (OutOrig)
+			{
+				OutOrig->DismembermentDamage = Gun->CurrentAmmoType.DismembermentDamage;
+				OutOrig->ArteryHitChance = Gun->CurrentAmmoType.ArteryHitChance;
+			}
+			if (OutGun) *OutGun = Gun;
 
 			Gun->CurrentAmmoType.DismembermentDamage = 0.0f;
 			Gun->CurrentAmmoType.ArteryHitChance = 0.0f;
-			Gun->CurrentAmmoType.HeadDamageMultiplier = 1.0f;
-			Gun->CurrentAmmoType.UpperBodyDamageMultiplier = 1.0f;
-			Gun->CurrentAmmoType.LowerBodyDamageMultiplier = 1.0f;
-
-			const float PelletCount = (Gun->CurrentAmmoType.ProjectileCount > 1) ? static_cast<float>(Gun->CurrentAmmoType.ProjectileCount) : 1.0f;
-			const float MaxSafeDamage = 25.0f / PelletCount;
-			if (Gun->CurrentAmmoType.Damage > MaxSafeDamage)
-				Gun->CurrentAmmoType.Damage = MaxSafeDamage;
+			return true;
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
-			DX12::Log("[SEH] PatchNonLethalWeapon exception 0x%08X", GetExceptionCode());
+			DX12::Log("[SEH] ReadAndPatchNonLethalWeapon exception 0x%08X", GetExceptionCode());
+			return false;
 		}
 	}
 
-	void SafePatchNonLethalNPC(AActor* Actor, AReadyOrNotCharacter* LocalChar)
+	void SafeRestoreNonLethalWeapon(ABaseMagazineWeapon* Gun, const SavedNonLethalWeaponState* Orig)
 	{
-		if (!Actor || Actor == LocalChar || !Utils::IsValidActor(Actor)) return;
+		if (!Gun || !Orig || !Utils::IsValidActor(Gun)) return;
+		__try
+		{
+			Gun->CurrentAmmoType.DismembermentDamage = Orig->DismembermentDamage;
+			Gun->CurrentAmmoType.ArteryHitChance = Orig->ArteryHitChance;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] RestoreNonLethalWeapon exception 0x%08X (gun=%p)", GetExceptionCode(), (void*)Gun);
+		}
+	}
+
+	bool SafeReadAndPatchNonLethalNPC(
+		AActor* Actor,
+		AReadyOrNotCharacter* LocalChar,
+		AReadyOrNotCharacter** OutChar,
+		uint8* OutEnableIncap,
+		bool* OutHasHealth,
+		bool* OutGodMode,
+		FName* OutBonesBuf,
+		int32 MaxBones,
+		int32* OutBoneCount)
+	{
+		if (OutChar) *OutChar = nullptr;
+		if (OutEnableIncap) *OutEnableIncap = 0;
+		if (OutHasHealth) *OutHasHealth = false;
+		if (OutGodMode) *OutGodMode = false;
+		if (OutBoneCount) *OutBoneCount = 0;
+		if (!Actor || Actor == LocalChar || !Utils::IsValidActor(Actor)) return false;
 		__try
 		{
 			if (!Actor->IsA(ASuspectCharacter::StaticClass()) && !Actor->IsA(ACivilianCharacter::StaticClass()))
-				return;
+				return false;
 
 			AReadyOrNotCharacter* Char = static_cast<AReadyOrNotCharacter*>(Actor);
 			UCharacterHealthComponent* Health = Char->CharacterHealth;
-			if (Health && !IsBadReadPtr(Health, sizeof(void*)) && Health->VTable)
+			const bool bValidHealth = (Health && !IsBadReadPtr(Health, sizeof(void*)) && Health->VTable);
+			if (bValidHealth && Health->HealthStatus == EPlayerHealthStatus::HS_Dead)
+				return false;
+
+			if (OutChar) *OutChar = Char;
+			if (OutGodMode) *OutGodMode = Char->bGodMode;
+			if (OutHasHealth) *OutHasHealth = bValidHealth;
+			if (bValidHealth && OutEnableIncap) *OutEnableIncap = Health->bEnableIncapacitation;
+
+			const int32 NumBones = Char->HeadBones.Num();
+			if (OutBonesBuf && OutBoneCount && NumBones > 0)
 			{
-				if (Health->HealthStatus == EPlayerHealthStatus::HS_Dead)
-					return;
+				const int32 CopyCount = (NumBones < MaxBones) ? NumBones : MaxBones;
+				for (int32 i = 0; i < CopyCount; ++i)
+					OutBonesBuf[i] = Char->HeadBones[i];
+				*OutBoneCount = CopyCount;
+			}
 
+			if (bValidHealth)
+			{
 				Health->bEnableIncapacitation = 1;
-				Health->IncapacitationHealthMultiplier = 1.05f;
-
 				if (Health->HealthStatus == EPlayerHealthStatus::HS_Incapacitated)
 					Char->bGodMode = true;
 			}
 
 			if (Char->HeadBones.Num() > 0)
 				Char->HeadBones.Clear();
+
+			return true;
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
-			DX12::Log("[SEH] PatchNonLethalNPC exception 0x%08X (actor=%p)", GetExceptionCode(), (void*)Actor);
+			DX12::Log("[SEH] ReadAndPatchNonLethalNPC exception 0x%08X (actor=%p)", GetExceptionCode(), (void*)Actor);
+			return false;
+		}
+	}
+
+	void SafeRestoreNonLethalNPC(
+		AReadyOrNotCharacter* Char,
+		uint8 OrigEnableIncap,
+		bool bHasHealth,
+		bool OrigGodMode,
+		const FName* Bones,
+		int32 BoneCount)
+	{
+		if (!Char || !Utils::IsValidActor(Char)) return;
+		__try
+		{
+			Char->bGodMode = OrigGodMode;
+
+			if (bHasHealth)
+			{
+				UCharacterHealthComponent* Health = Char->CharacterHealth;
+				if (Health && !IsBadReadPtr(Health, sizeof(void*)) && Health->VTable)
+					Health->bEnableIncapacitation = OrigEnableIncap;
+			}
+
+			if (Bones && BoneCount > 0 && Char->HeadBones.Num() == 0)
+			{
+				for (int32 i = 0; i < BoneCount; ++i)
+					Char->HeadBones.Add(Bones[i]);
+			}
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] RestoreNonLethalNPC exception 0x%08X (char=%p)", GetExceptionCode(), (void*)Char);
 		}
 	}
 }
@@ -1869,31 +1975,116 @@ void Cheats::UpdateLobbyWeapons()
 
 void Cheats::UpdateNonLethalBullets()
 {
-	if (!CVars.NonLethalBullets || Utils::bIsLoading.load()) return;
+	if (Utils::bIsLoading.load()) return;
 
+	static bool s_WasEnabled = false;
 	static uint64_t LastEnqueueMs = 0;
+
+	const bool bEnabled = CVars.NonLethalBullets;
+	const bool bToggled = (bEnabled != s_WasEnabled);
+	if (!bEnabled && !bToggled)
+		return;
+
 	const uint64_t NowMs = GetTickCount64();
-	if (LastEnqueueMs != 0 && (NowMs - LastEnqueueMs) < 250)
+	if (bEnabled && !bToggled && LastEnqueueMs != 0 && (NowMs - LastEnqueueMs) < 250)
 		return;
 
 	bool bExpected = false;
 	if (!g_NonLethalPending.compare_exchange_strong(bExpected, true, std::memory_order_acq_rel))
 		return;
 
+	s_WasEnabled = bEnabled;
 	LastEnqueueMs = NowMs;
-	Cheats::EnqueueGameThreadAction([]()
+	Cheats::EnqueueGameThreadAction([bEnabled]()
 	{
 		g_NonLethalPending.store(false, std::memory_order_release);
-		if (!CVars.NonLethalBullets || Utils::bIsLoading.load())
+		if (Utils::bIsLoading.load())
 			return;
 		UWorld* LiveWorld = UWorld::GetWorld();
 		if (!LiveWorld || LiveWorld != GVars.World)
 			return;
 
-		SafePatchNonLethalWeapon(GVars.ReadyOrNotChar);
+		if (bEnabled)
+		{
+			if (!CVars.NonLethalBullets)
+				return;
 
-		const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
-		for (AActor* Actor : Actors)
-			SafePatchNonLethalNPC(Actor, GVars.ReadyOrNotChar);
+			{
+				std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+				if (g_NonLethalBackupWorld != LiveWorld)
+				{
+					g_SavedNonLethalWeapons.clear();
+					g_SavedNonLethalNpcs.clear();
+					g_NonLethalBackupWorld = LiveWorld;
+				}
+			}
+
+			ABaseMagazineWeapon* Gun = nullptr;
+			SavedNonLethalWeaponState OrigWeapon{};
+			if (SafeReadAndPatchNonLethalWeapon(GVars.ReadyOrNotChar, &Gun, &OrigWeapon) && Gun)
+			{
+				std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+				g_SavedNonLethalWeapons.emplace(Gun, OrigWeapon);
+			}
+
+			const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
+			for (AActor* Actor : Actors)
+			{
+				AReadyOrNotCharacter* Char = nullptr;
+				uint8 OrigEnableIncap = 0;
+				bool bHasHealth = false;
+				bool bOrigGodMode = false;
+				FName BonesBuf[16] = {};
+				int32 BoneCount = 0;
+				if (SafeReadAndPatchNonLethalNPC(
+						Actor, GVars.ReadyOrNotChar, &Char,
+						&OrigEnableIncap, &bHasHealth, &bOrigGodMode,
+						BonesBuf, 16, &BoneCount) && Char)
+				{
+					std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+					if (g_SavedNonLethalNpcs.find(Char) == g_SavedNonLethalNpcs.end())
+					{
+						SavedNonLethalNpcState State;
+						State.bEnableIncapacitation = OrigEnableIncap;
+						State.bHasHealth = bHasHealth;
+						State.bGodMode = bOrigGodMode;
+						if (BoneCount > 0)
+							State.HeadBones.assign(BonesBuf, BonesBuf + BoneCount);
+						g_SavedNonLethalNpcs.emplace(Char, std::move(State));
+					}
+				}
+			}
+		}
+		else
+		{
+			if (CVars.NonLethalBullets)
+				return;
+
+			std::unordered_map<ABaseMagazineWeapon*, SavedNonLethalWeaponState> WeaponsToRestore;
+			std::unordered_map<AReadyOrNotCharacter*, SavedNonLethalNpcState> NpcsToRestore;
+			{
+				std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+				if (g_NonLethalBackupWorld != LiveWorld)
+					return;
+				WeaponsToRestore.swap(g_SavedNonLethalWeapons);
+				NpcsToRestore.swap(g_SavedNonLethalNpcs);
+				g_NonLethalBackupWorld = nullptr;
+			}
+
+			for (const auto& Pair : WeaponsToRestore)
+				SafeRestoreNonLethalWeapon(Pair.first, &Pair.second);
+
+			for (const auto& Pair : NpcsToRestore)
+			{
+				const SavedNonLethalNpcState& S = Pair.second;
+				SafeRestoreNonLethalNPC(
+					Pair.first,
+					S.bEnableIncapacitation,
+					S.bHasHealth,
+					S.bGodMode,
+					S.HeadBones.empty() ? nullptr : S.HeadBones.data(),
+					static_cast<int32>(S.HeadBones.size()));
+			}
+		}
 	});
 }

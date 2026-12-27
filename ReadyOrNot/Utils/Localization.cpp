@@ -137,6 +137,17 @@ namespace Localization
         AddString("DRAW_ARROW", "Draw Arrow", (const char*)u8"显示指向箭头");
         AddString("DRAW_FOV", "Draw FOV", (const char*)u8"显示视野范围");
         AddString("TARGET_BONE", "Target Bone", (const char*)u8"目标骨骼");
+        AddString("BONE_HEAD", "Head", (const char*)u8"头部");
+        AddString("BONE_NECK", "Neck", (const char*)u8"颈部");
+        AddString("BONE_CHEST", "Chest", (const char*)u8"胸部");
+        AddString("BONE_STOMACH", "Stomach", (const char*)u8"腹部");
+        AddString("BONE_PELVIS", "Pelvis", (const char*)u8"骨盆");
+        AddString("BONE_LEFT_SHOULDER", "Left Shoulder", (const char*)u8"左肩");
+        AddString("BONE_LEFT_ELBOW", "Left Elbow", (const char*)u8"左肘");
+        AddString("BONE_LEFT_HAND", "Left Hand", (const char*)u8"左手");
+        AddString("BONE_RIGHT_SHOULDER", "Right Shoulder", (const char*)u8"右肩");
+        AddString("BONE_RIGHT_ELBOW", "Right Elbow", (const char*)u8"右肘");
+        AddString("BONE_RIGHT_HAND", "Right Hand", (const char*)u8"右手");
         AddString("REQUIRE_KEY_HELD", "Require Key Held", (const char*)u8"需要热键配合");
         AddString("AIMBOT_KEY", "Aimbot Key", (const char*)u8"选择自瞄按键");
         AddString("AIMBOT_ONLY_ACTIVATES_WHILE_HOLDING_THIS_KEY", "Aimbot only activates while holding this key", (const char*)u8"仅在按住此键时激活自瞄");
@@ -146,6 +157,10 @@ namespace Localization
         AddString("SHOW_TEAM", "Show Team", (const char*)u8"显示队友");
         AddString("SHOW_BOX", "Show Box", (const char*)u8"显示方框");
         AddString("SHOW_TRAPS", "Show Traps", (const char*)u8"显示陷阱");
+        AddString("SHOW_DROPPED_WEAPONS", "Show Dropped Weapons", (const char*)u8"显示掉落武器");
+        AddString("DROPPED_WEAPON_COLOR", "Dropped Weapon Color", (const char*)u8"掉落武器颜色");
+        AddString("SURRENDERED_COLOR", "Surrendered Color", (const char*)u8"已投降(未逮捕)颜色");
+        AddString("DROPPED_WEAPON", "Weapon", (const char*)u8"武器");
         AddString("SHOW_DISTANCE", "Show Distance", (const char*)u8"显示敌方距离");
         AddString("SHOW_NAME", "Show Name", (const char*)u8"显示敌方名称");
         AddString("SHOW_BONES", "Show Bones", (const char*)u8"显示骨骼");
@@ -155,7 +170,8 @@ namespace Localization
         AddString("TRACER_COLOR", "Tracer Color", (const char*)u8"子弹弹道颜色");
         AddString("SUSPECT_COLOR", "Suspect Color", (const char*)u8"嫌疑人颜色");
         AddString("CIVILIAN_COLOR", "Civilian Color", (const char*)u8"平民颜色");
-        AddString("DEAD_COLOR", "Dead Color", (const char*)u8"死亡单位颜色");
+        AddString("DEAD_COLOR", "Dead/Downed (Secured)", (const char*)u8"死亡/失能(已处理)颜色");
+        AddString("DOWNED_UNSECURED_COLOR", "Downed/Dead (Unsecured)", (const char*)u8"失能/死亡(未上报/未捕)颜色");
         AddString("TEAM_COLOR", "Team Color", (const char*)u8"队友颜色");
         AddString("ARRESTED_COLOR", "Arrested Color", (const char*)u8"被捕单位颜色");
         AddString("TARGET_SUSPECT_COLOR", "Target Suspect Color", (const char*)u8"任务目标嫌疑人颜色");

@@ -16,18 +16,28 @@ namespace GUI
 }
 
 static const std::pair<const char*, std::string> BoneOptions[] = {
-	{"Head", BoneList.HeadBone},
-	{"Neck", BoneList.NeckBone},
-	{"Chest", BoneList.ChestBone},
-	{"Stomach", BoneList.StomachBone},
-	{"Pelvis", BoneList.PelvisBone},
-	{"Left Shoulder", BoneList.LeftShoulderBone},
-	{"Left Elbow", BoneList.LeftElbowBone},
-	{"Left Hand", BoneList.LeftHandBone},
-	{"Right Shoulder", BoneList.RightShoulderBone},
-	{"Right Elbow", BoneList.RightElbowBone},
-	{"Right Hand", BoneList.RightHandBone}
+	{"BONE_HEAD", BoneList.HeadBone},
+	{"BONE_NECK", BoneList.NeckBone},
+	{"BONE_CHEST", BoneList.ChestBone},
+	{"BONE_STOMACH", BoneList.StomachBone},
+	{"BONE_PELVIS", BoneList.PelvisBone},
+	{"BONE_LEFT_SHOULDER", BoneList.LeftShoulderBone},
+	{"BONE_LEFT_ELBOW", BoneList.LeftElbowBone},
+	{"BONE_LEFT_HAND", BoneList.LeftHandBone},
+	{"BONE_RIGHT_SHOULDER", BoneList.RightShoulderBone},
+	{"BONE_RIGHT_ELBOW", BoneList.RightElbowBone},
+	{"BONE_RIGHT_HAND", BoneList.RightHandBone}
 };
+
+static const char* GetBoneDisplayName(const std::string& BoneName)
+{
+	for (int i = 0; i < IM_ARRAYSIZE(BoneOptions); i++)
+	{
+		if (BoneOptions[i].second == BoneName)
+			return Localization::T(BoneOptions[i].first);
+	}
+	return BoneName.c_str();
+}
 
 void GUI::AddDefaultTooltip(const char* desc)
 {
@@ -265,12 +275,12 @@ void GUI::RenderMenu()
 
 				ImGui::Checkbox(Localization::T("DRAW_FOV"), &AimbotSettings.DrawFOV);
 
-				if (ImGui::BeginCombo(Localization::T("TARGET_BONE"), TextVars.AimbotBone.c_str()))
+				if (ImGui::BeginCombo(Localization::T("TARGET_BONE"), GetBoneDisplayName(TextVars.AimbotBone)))
 				{
 					for (int i = 0; i < IM_ARRAYSIZE(BoneOptions); i++)
 					{
 						bool is_selected = (TextVars.AimbotBone == BoneOptions[i].second);
-						if (ImGui::Selectable(BoneOptions[i].first, is_selected))
+						if (ImGui::Selectable(Localization::T(BoneOptions[i].first), is_selected))
 						{
 							TextVars.AimbotBone = BoneOptions[i].second;
 						}
@@ -318,6 +328,8 @@ void GUI::RenderMenu()
 
 				ImGui::Checkbox(Localization::T("SHOW_TRAPS"), &ESPSettings.ShowTraps);
 
+				ImGui::Checkbox(Localization::T("SHOW_DROPPED_WEAPONS"), &ESPSettings.ShowDroppedWeapons);
+
 				ImGui::Checkbox(Localization::T("SHOW_DISTANCE"), &ESPSettings.ShowEnemyDistance);
 
 				ImGui::Checkbox(Localization::T("SHOW_NAME"), &ESPSettings.ShowEnemyName);
@@ -338,9 +350,15 @@ void GUI::RenderMenu()
 
 				ImGui::ColorEdit4(Localization::T("DEAD_COLOR"), (float*)&ESPSettings.DeadColor, ImGuiColorEditFlags_NoInputs);
 
+				ImGui::ColorEdit4(Localization::T("DOWNED_UNSECURED_COLOR"), (float*)&ESPSettings.DownedUnsecuredColor, ImGuiColorEditFlags_NoInputs);
+
 				ImGui::ColorEdit4(Localization::T("TEAM_COLOR"), (float*)&ESPSettings.TeamColor, ImGuiColorEditFlags_NoInputs);
 
 				ImGui::ColorEdit4(Localization::T("ARRESTED_COLOR"), (float*)&ESPSettings.ArrestColor, ImGuiColorEditFlags_NoInputs);
+
+				ImGui::ColorEdit4(Localization::T("SURRENDERED_COLOR"), (float*)&ESPSettings.SurrenderedColor, ImGuiColorEditFlags_NoInputs);
+
+				ImGui::ColorEdit4(Localization::T("DROPPED_WEAPON_COLOR"), (float*)&ESPSettings.DroppedWeaponColor, ImGuiColorEditFlags_NoInputs);
 
 				ImGui::ColorEdit4(Localization::T("TARGET_SUSPECT_COLOR"), (float*)&ESPSettings.TargetSuspectColor, ImGuiColorEditFlags_NoInputs);
 
@@ -352,11 +370,13 @@ void GUI::RenderMenu()
 
 				if (ImGui::SliderFloat(Localization::T("BONE_OPACITY"), &ESPSettings.BoneOpacity, 0.0f, 1.0f, "%.2f"))
 				{
-					ESPSettings.SuspectColor = ImVec4(1.0f, 0.0f, 0.0f, ESPSettings.BoneOpacity);
-					ESPSettings.CivilianColor = ImVec4(0.0f, 0.0f, 1.0f, ESPSettings.BoneOpacity);
-					ESPSettings.DeadColor = ImVec4(0.0f, 0.0f, 0.0f, ESPSettings.BoneOpacity);
-					ESPSettings.TeamColor = ImVec4(0.0f, 1.0f, 0.0f, ESPSettings.BoneOpacity);
-					ESPSettings.ArrestColor = ImVec4(1.0f, 1.0f, 0.0f, ESPSettings.BoneOpacity);
+					ESPSettings.SuspectColor.w = ESPSettings.BoneOpacity;
+					ESPSettings.CivilianColor.w = ESPSettings.BoneOpacity;
+					ESPSettings.DeadColor.w = ESPSettings.BoneOpacity;
+					ESPSettings.DownedUnsecuredColor.w = ESPSettings.BoneOpacity;
+					ESPSettings.TeamColor.w = ESPSettings.BoneOpacity;
+					ESPSettings.ArrestColor.w = ESPSettings.BoneOpacity;
+					ESPSettings.SurrenderedColor.w = ESPSettings.BoneOpacity;
 				}
 
 				ImGui::Checkbox(Localization::T("SHOW_OBJECTIVES"), &ESPSettings.ShowObjectives);
@@ -390,12 +410,12 @@ void GUI::RenderMenu()
 
 				ImGui::SliderFloat(Localization::T("HIT_CHANCE"), &SilentAimSettings.HitChance, 0.0f, 100, "%.1f");
 
-				if (ImGui::BeginCombo(Localization::T("TARGET_BONE"), TextVars.SilentAimBone.c_str()))
+				if (ImGui::BeginCombo(Localization::T("TARGET_BONE"), GetBoneDisplayName(TextVars.SilentAimBone)))
 				{
 					for (int i = 0; i < IM_ARRAYSIZE(BoneOptions); i++)
 					{
 						bool is_selected = (TextVars.SilentAimBone == BoneOptions[i].second);
-						if (ImGui::Selectable(BoneOptions[i].first, is_selected))
+						if (ImGui::Selectable(Localization::T(BoneOptions[i].first), is_selected))
 						{
 							TextVars.SilentAimBone = BoneOptions[i].second;
 						}

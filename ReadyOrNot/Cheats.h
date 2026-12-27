@@ -38,6 +38,7 @@ struct EspSettingsstruct {
 	bool ShowTeam = true;
 	bool ShowBox = false;
 	bool ShowTraps = true;
+	bool ShowDroppedWeapons = true;
 	bool ShowObjectives = false;
 	bool ShowEnemyDistance = false;
 	bool ShowEnemyName = false;
@@ -45,9 +46,12 @@ struct EspSettingsstruct {
 	float BoneOpacity = 1.0f;
 	ImVec4 SuspectColor = ImVec4(1.0f, 0.0f, 0.0f, BoneOpacity);
 	ImVec4 CivilianColor = ImVec4(0.0f, 0.0f, 1.0f, BoneOpacity);
-	ImVec4 DeadColor = ImVec4(0.0f, 0.0f, 0.0f, BoneOpacity);
+	ImVec4 DeadColor = ImVec4(0.55f, 0.55f, 0.55f, BoneOpacity);
+	ImVec4 DownedUnsecuredColor = ImVec4(1.0f, 0.4f, 0.75f, 1.0f);
 	ImVec4 TeamColor = ImVec4(0.0f, 1.0f, 0.0f, BoneOpacity);
 	ImVec4 ArrestColor = ImVec4(1.0f, 1.0f, 0.0f, BoneOpacity);
+	ImVec4 SurrenderedColor = ImVec4(1.0f, 0.55f, 0.0f, 1.0f);
+	ImVec4 DroppedWeaponColor = ImVec4(0.0f, 0.85f, 1.0f, 1.0f);
 	ImVec4 TargetSuspectColor = ImVec4(0.7f, 0.0f, 1.0f, BoneOpacity);
 	ImVec4 ObjectiveActiveColor = ImVec4(1.0f, 0.85f, 0.0f, 1.0f);
 	ImVec4 ObjectiveCompletedColor = ImVec4(0.0f, 1.0f, 0.4f, 1.0f);

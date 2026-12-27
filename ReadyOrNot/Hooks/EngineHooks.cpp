@@ -149,7 +149,7 @@ namespace
 		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
 		if (CVars.InfAmmo) Cheats::ToggleInfAmmo();
 		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
-		if (CVars.NonLethalBullets) Cheats::UpdateNonLethalBullets();
+		Cheats::UpdateNonLethalBullets();
 	}
 
 	void RunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
@@ -540,12 +540,15 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 
 
 
+static HANDLE g_UnloadEvent = nullptr;
+
 static void Cleanup(HMODULE hModule)
 {
-	(void)hModule;
-	DX12::Log("[Cleanup] start");
+	DX12::Log("[Cleanup] start (hModule=%p)", (void*)hModule);
 	if (Utils::bIsLoading.load())
 		LogLoadingDiag("cleanup");
+
+	bool bCanUnloadModule = (hModule != nullptr);
 
 	// Reset BulletTime safely on the UE GameThread before setting Cleaning/disabling hooks
 	if (CVars.BulletTime)
@@ -583,21 +586,64 @@ static void Cleanup(HMODULE hModule)
 	// Restore WndProc only if we are still the top subclass; keep oWndProc valid for passthrough
 	if (g_hWnd && oWndProc) {
 		if (GetWindowLongPtr(g_hWnd, GWLP_WNDPROC) == (LONG_PTR)WndProc)
+		{
 			SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
+		}
+		else
+		{
+			bCanUnloadModule = false;
+			DX12::Log("[Cleanup] WndProc subclassed by another overlay; skipping FreeLibrary for safety");
+		}
 		g_hWnd = nullptr;
 	}
 
 	UnhookResizeBuffers();
 
-	// Disable hooks while keeping trampolines valid so in-flight callers/overlays can safely return.
+	// Disable hooks first, then drain all in-flight hook invocations before removing trampolines.
 	MH_DisableHook(MH_ALL_HOOKS);
+
+	auto AreAllHooksDrained = []() -> bool
+	{
+		return g_PresentCount.load() == 0 &&
+			g_ResizeCount.load() == 0 &&
+			g_WndProcCount.load() == 0 &&
+			g_ProcessEventCount.load() == 0 &&
+			g_LobbyFiringRangeHookCount.load() == 0 &&
+			DX12::InFlightCommandLists() == 0;
+	};
 
 	for (int attempt = 0; attempt < 2; attempt++)
 	{
 		int timeout = 120;
-		while ((g_PresentCount.load() != 0 || g_ResizeCount.load() != 0 || g_WndProcCount.load() != 0 || g_ProcessEventCount.load() != 0 || g_LobbyFiringRangeHookCount.load() != 0 || DX12::InFlightCommandLists() != 0) && timeout-- > 0)
+		while (!AreAllHooksDrained() && timeout-- > 0)
 			Sleep(25);
 		Sleep(250);
+	}
+
+	if (!AreAllHooksDrained())
+	{
+		bCanUnloadModule = false;
+		DX12::Log("[Cleanup] hooks still in flight (present=%d resize=%d wndproc=%d pe=%d lobby=%d exec=%d); skipping FreeLibrary for safety",
+			g_PresentCount.load(), g_ResizeCount.load(), g_WndProcCount.load(),
+			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(),
+			DX12::InFlightCommandLists());
+	}
+
+	if (bCanUnloadModule)
+	{
+		// Grace period so threads that decremented counters finish returning from hook epilogues.
+		Sleep(200);
+		if (AreAllHooksDrained())
+		{
+			const MH_STATUS RemoveStatus = MH_RemoveHook(MH_ALL_HOOKS);
+			const MH_STATUS UninitStatus = MH_Uninitialize();
+			DX12::Log("[Cleanup] MH_RemoveHook=%d MH_Uninitialize=%d", (int)RemoveStatus, (int)UninitStatus);
+		}
+		else
+		{
+			bCanUnloadModule = false;
+			DX12::Log("[Cleanup] hooks became active during grace period; skipping FreeLibrary for safety");
+		}
 	}
 
 	if (Engine::bD3D12) DX12::SafeShutdown();
@@ -611,6 +657,21 @@ static void Cleanup(HMODULE hModule)
 		Engine::pRenderTargetView->Release();
 		Engine::pRenderTargetView = nullptr;
 	}
+	if (Engine::pContext) {
+		Engine::pContext->Release();
+		Engine::pContext = nullptr;
+	}
+	if (Engine::pDevice) {
+		Engine::pDevice->Release();
+		Engine::pDevice = nullptr;
+	}
+	Engine::pSwapChain = nullptr;
+
+	if (g_UnloadEvent)
+	{
+		CloseHandle(g_UnloadEvent);
+		g_UnloadEvent = nullptr;
+	}
 
 	std::cout << "Cleaning up...\n";
 
@@ -619,7 +680,18 @@ static void Cleanup(HMODULE hModule)
 	freopen_s(&NullStream, "NUL", "w", stdout);
 	FreeConsole();
 
-	DX12::Log("[Cleanup] complete (module pinned, exiting MainThread)");
+	if (bCanUnloadModule)
+	{
+		DX12::Log("[Cleanup] complete, calling FreeLibraryAndExitThread");
+		FreeLibraryAndExitThread(hModule, 0);
+	}
+
+	HMODULE PinnedModule = nullptr;
+	GetModuleHandleExW(
+		GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+		reinterpret_cast<LPCWSTR>(hModule),
+		&PinnedModule);
+	DX12::Log("[Cleanup] complete (module kept pinned for safety)");
 }
 
 DWORD MainThread(HMODULE hModule)
@@ -640,9 +712,13 @@ DWORD MainThread(HMODULE hModule)
 		}
 	}
 
+	g_UnloadEvent = CreateEventW(nullptr, TRUE, FALSE, L"Local\\ReadyOrNot_Enhanced_Unload");
+	if (g_UnloadEvent)
+		ResetEvent(g_UnloadEvent);
+
 	std::cout << "Cheat Injecting...\n";
 	DX12::ResetLog();
-	DX12::Log("[Init] MainThread start");
+	DX12::Log("[Init] MainThread start (hModule=%p)", (void*)hModule);
 
 	Localization::Initialize();
 	ConfigManager::LoadSettings();
@@ -669,6 +745,7 @@ DWORD MainThread(HMODULE hModule)
 		DX12::Log("[Init] MH_Initialize failed: %d", (int)Status);
 		Cleaning.store(true);
 		Cleanup(hModule);
+		return 0;
 	}
 
 	Sleep(1000); // Wait a second to ensure everything is loaded	
@@ -679,6 +756,7 @@ DWORD MainThread(HMODULE hModule)
 		DX12::Log("[Init] Engine::HookPresent failed");
 		Cleaning.store(true);
 		Cleanup(hModule);
+		return 0;
 	}
 	else
 	{
@@ -697,7 +775,20 @@ DWORD MainThread(HMODULE hModule)
 	DX12::Log("[Init] Hooks::HookLobbyFiringRange result=%d", (int)bLobbyRangeHooked);
 
 	while (!Cleaning.load())
-		Sleep(100);
+	{
+		if (g_UnloadEvent)
+		{
+			if (WaitForSingleObject(g_UnloadEvent, 100) == WAIT_OBJECT_0)
+			{
+				Cleaning.store(true);
+				break;
+			}
+		}
+		else
+		{
+			Sleep(100);
+		}
+	}
 	
 	Cleanup(hModule);
 
