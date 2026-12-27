@@ -10,6 +10,16 @@ namespace
 	std::vector<std::function<void()>> g_GameThreadActions;
 	std::atomic<bool> g_LobbyWeaponsPending{ false };
 	std::atomic<bool> g_NonLethalPending{ false };
+	std::atomic<bool> g_CustomPlayerNamePending{ false };
+	std::atomic<uint64_t> g_CustomNameRevision{ 0 };
+	std::mutex g_CustomNameStateMutex;
+	std::string g_OriginalPlayerName;
+	std::string g_CurrentDisplayPlayerName;
+	std::string g_ActiveCustomNameUtf8;
+	APlayerState* g_LastCustomNamePlayerState = nullptr;
+	std::string g_LastAttemptedPlayerName;
+	int g_CustomNameRetryCount = 0;
+	uint64_t g_LastCustomNameAttemptMs = 0;
 	uint64_t g_LastServerLowReadyMs = 0;
 
 	struct SavedNonLethalWeaponState
@@ -23,6 +33,9 @@ namespace
 		uint8 bEnableIncapacitation = 0;
 		bool bHasHealth = false;
 		bool bGodMode = false;
+		bool bAppliedHealthBuffer = false;
+		float OrigMaxResource = 0.0f;
+		float OrigMaxResourceLimit = 0.0f;
 		std::vector<FName> HeadBones;
 	};
 
@@ -608,6 +621,7 @@ void Cheats::ClearPendingWorldQueues()
 		g_HasPendingGameThreadActions.store(false, std::memory_order_release);
 		g_LobbyWeaponsPending.store(false, std::memory_order_release);
 		g_NonLethalPending.store(false, std::memory_order_release);
+		g_CustomPlayerNamePending.store(false, std::memory_order_release);
 		g_LastServerLowReadyMs = 0;
 	}
 	{
@@ -629,6 +643,13 @@ void Cheats::ClearPendingWorldQueues()
 		g_SavedNonLethalWeapons.clear();
 		g_SavedNonLethalNpcs.clear();
 		g_NonLethalBackupWorld = nullptr;
+	}
+	{
+		std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+		g_LastCustomNamePlayerState = nullptr;
+		g_LastAttemptedPlayerName.clear();
+		g_CustomNameRetryCount = 0;
+		g_LastCustomNameAttemptMs = 0;
 	}
 }
 
@@ -1118,6 +1139,12 @@ void Cheats::GetAllEvidence()
 		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
 		return;
 
+	if (!GVars.PlayerController || !GVars.PlayerController->HasAuthority())
+	{
+		DX12::Log("[GetAllEvidence] skipped: client has no authority");
+		return;
+	}
+
 	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
 	if (Actors.empty()) return;
 
@@ -1175,7 +1202,8 @@ void Cheats::TickPendingEvidence()
 		UWorld* LiveWorld = UWorld::GetWorld();
 		if (g_PendingEvidence.empty() || Utils::bIsLoading.load() || !LiveWorld ||
 			!GVars.World || LiveWorld != GVars.World || LiveWorld != g_PendingEvidenceWorld ||
-			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) ||
+			!GVars.PlayerController || !GVars.PlayerController->HasAuthority())
 		{
 			g_PendingEvidence.clear();
 			g_PendingEvidenceWorld = nullptr;
@@ -1317,6 +1345,8 @@ void Cheats::RenderEnabledOptions()
 		ImGui::TextColored(Color, Localization::T("LOBBY_WEAPONS"));
 	if (CVars.NonLethalBullets)
 		ImGui::TextColored(Color, Localization::T("NON_LETHAL_BULLETS"));
+	if (CVars.KindGun)
+		ImGui::TextColored(Color, Localization::T("KIND_GUN"));
 
 	CheatOptionsWindowSize = ImGui::GetWindowSize();
 
@@ -1853,13 +1883,49 @@ namespace
 		}
 	}
 
+	void SafeStripKindGunHealthBuffer(
+		AReadyOrNotCharacter* Char,
+		float OrigMaxResource,
+		float OrigMaxResourceLimit)
+	{
+		if (!Char || !Utils::IsValidActor(Char)) return;
+		__try
+		{
+			UCharacterHealthComponent* Health = Char->CharacterHealth;
+			if (!Health || IsBadReadPtr(Health, sizeof(void*)) || !Health->VTable)
+				return;
+			if (Health->MaxResource >= kKindGunHealthBuffer * 0.5f)
+			{
+				const float TargetMax = (OrigMaxResource > 0.0f) ? OrigMaxResource : (Health->MaxResource - kKindGunHealthBuffer);
+				const float TargetLimit = (OrigMaxResourceLimit > 0.0f) ? OrigMaxResourceLimit : TargetMax;
+				Health->MaxResource = TargetMax;
+				Health->MaxResourceLimit = TargetLimit;
+				float NewRes = Health->Resource - kKindGunHealthBuffer;
+				if (NewRes < 1.0f) NewRes = 1.0f;
+				if (TargetMax > 0.0f && NewRes > TargetMax) NewRes = TargetMax;
+				Health->Resource = NewRes;
+			}
+			Health->bEnableIncapacitation = 1;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] StripKindGunHealthBuffer exception 0x%08X (char=%p)", GetExceptionCode(), (void*)Char);
+		}
+	}
+
 	bool SafeReadAndPatchNonLethalNPC(
 		AActor* Actor,
 		AReadyOrNotCharacter* LocalChar,
+		bool bKindGun,
+		bool bHasSavedOrigGodMode,
+		bool SavedOrigGodMode,
 		AReadyOrNotCharacter** OutChar,
 		uint8* OutEnableIncap,
 		bool* OutHasHealth,
 		bool* OutGodMode,
+		bool* OutAppliedBuffer,
+		float* OutOrigMaxResource,
+		float* OutOrigMaxResourceLimit,
 		FName* OutBonesBuf,
 		int32 MaxBones,
 		int32* OutBoneCount)
@@ -1868,6 +1934,9 @@ namespace
 		if (OutEnableIncap) *OutEnableIncap = 0;
 		if (OutHasHealth) *OutHasHealth = false;
 		if (OutGodMode) *OutGodMode = false;
+		if (OutAppliedBuffer) *OutAppliedBuffer = false;
+		if (OutOrigMaxResource) *OutOrigMaxResource = 0.0f;
+		if (OutOrigMaxResourceLimit) *OutOrigMaxResourceLimit = 0.0f;
 		if (OutBoneCount) *OutBoneCount = 0;
 		if (!Actor || Actor == LocalChar || !Utils::IsValidActor(Actor)) return false;
 		__try
@@ -1895,11 +1964,55 @@ namespace
 				*OutBoneCount = CopyCount;
 			}
 
-			if (bValidHealth)
+			if (bKindGun)
 			{
-				Health->bEnableIncapacitation = 1;
-				if (Health->HealthStatus == EPlayerHealthStatus::HS_Incapacitated)
+				if (bValidHealth && Health->HealthStatus != EPlayerHealthStatus::HS_Incapacitated)
+				{
+					Health->bEnableIncapacitation = 0;
+					if (Health->MaxResource < kKindGunHealthBuffer * 0.5f)
+					{
+						if (OutOrigMaxResource) *OutOrigMaxResource = Health->MaxResource;
+						if (OutOrigMaxResourceLimit) *OutOrigMaxResourceLimit = Health->MaxResourceLimit;
+						const float NewMax = Health->MaxResource + kKindGunHealthBuffer;
+						if (Health->MaxResourceLimit < NewMax)
+							Health->MaxResourceLimit = NewMax;
+						Health->MaxResource = NewMax;
+						Health->Resource += kKindGunHealthBuffer;
+						if (OutAppliedBuffer) *OutAppliedBuffer = true;
+					}
+				}
+				const bool bShouldProtect =
+					Char->IsArrestedOrSurrendered() ||
+					Char->IsSurrendered() ||
+					(bValidHealth && Health->HealthStatus == EPlayerHealthStatus::HS_Incapacitated);
+				if (bShouldProtect)
+				{
 					Char->bGodMode = true;
+				}
+				else if (bHasSavedOrigGodMode)
+				{
+					Char->bGodMode = SavedOrigGodMode;
+				}
+			}
+			else
+			{
+				if (bValidHealth)
+				{
+					if (Health->MaxResource >= kKindGunHealthBuffer * 0.5f)
+					{
+						const float TargetMax = Health->MaxResource - kKindGunHealthBuffer;
+						Health->MaxResource = TargetMax;
+						if (Health->MaxResourceLimit >= kKindGunHealthBuffer * 0.5f)
+							Health->MaxResourceLimit -= kKindGunHealthBuffer;
+						float NewRes = Health->Resource - kKindGunHealthBuffer;
+						if (NewRes < 1.0f) NewRes = 1.0f;
+						if (TargetMax > 0.0f && NewRes > TargetMax) NewRes = TargetMax;
+						Health->Resource = NewRes;
+					}
+					Health->bEnableIncapacitation = 1;
+					if (Health->HealthStatus == EPlayerHealthStatus::HS_Incapacitated)
+						Char->bGodMode = true;
+				}
 			}
 
 			if (Char->HeadBones.Num() > 0)
@@ -1919,6 +2032,9 @@ namespace
 		uint8 OrigEnableIncap,
 		bool bHasHealth,
 		bool OrigGodMode,
+		bool bAppliedHealthBuffer,
+		float OrigMaxResource,
+		float OrigMaxResourceLimit,
 		const FName* Bones,
 		int32 BoneCount)
 	{
@@ -1931,7 +2047,18 @@ namespace
 			{
 				UCharacterHealthComponent* Health = Char->CharacterHealth;
 				if (Health && !IsBadReadPtr(Health, sizeof(void*)) && Health->VTable)
+				{
+					if (bAppliedHealthBuffer && Health->MaxResource >= kKindGunHealthBuffer * 0.5f)
+					{
+						Health->MaxResource = OrigMaxResource;
+						Health->MaxResourceLimit = OrigMaxResourceLimit;
+						float NewRes = Health->Resource - kKindGunHealthBuffer;
+						if (NewRes < 1.0f) NewRes = 1.0f;
+						if (OrigMaxResource > 0.0f && NewRes > OrigMaxResource) NewRes = OrigMaxResource;
+						Health->Resource = NewRes;
+					}
 					Health->bEnableIncapacitation = OrigEnableIncap;
+				}
 			}
 
 			if (Bones && BoneCount > 0 && Char->HeadBones.Num() == 0)
@@ -1978,10 +2105,12 @@ void Cheats::UpdateNonLethalBullets()
 	if (Utils::bIsLoading.load()) return;
 
 	static bool s_WasEnabled = false;
+	static bool s_WasKindGun = false;
 	static uint64_t LastEnqueueMs = 0;
 
-	const bool bEnabled = CVars.NonLethalBullets;
-	const bool bToggled = (bEnabled != s_WasEnabled);
+	const bool bEnabled = CVars.NonLethalBullets || CVars.KindGun;
+	const bool bKindGun = CVars.KindGun;
+	const bool bToggled = (bEnabled != s_WasEnabled) || (bKindGun != s_WasKindGun);
 	if (!bEnabled && !bToggled)
 		return;
 
@@ -1994,6 +2123,7 @@ void Cheats::UpdateNonLethalBullets()
 		return;
 
 	s_WasEnabled = bEnabled;
+	s_WasKindGun = bKindGun;
 	LastEnqueueMs = NowMs;
 	Cheats::EnqueueGameThreadAction([bEnabled]()
 	{
@@ -2006,8 +2136,10 @@ void Cheats::UpdateNonLethalBullets()
 
 		if (bEnabled)
 		{
-			if (!CVars.NonLethalBullets)
+			if (!(CVars.NonLethalBullets || CVars.KindGun))
 				return;
+
+			const bool bKindGunNow = CVars.KindGun;
 
 			{
 				std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
@@ -2027,37 +2159,94 @@ void Cheats::UpdateNonLethalBullets()
 				g_SavedNonLethalWeapons.emplace(Gun, OrigWeapon);
 			}
 
+			// Local NPC health/buffer/headbone patching is only valid on the Host/authority.
+			// On Clients, NPC health is server-authoritative; patching locally corrupts replicated HP readings.
+			const bool bHasAuthority = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+			if (!bHasAuthority)
+				return;
+
+			if (!bKindGunNow)
+			{
+				struct StripEntry
+				{
+					AReadyOrNotCharacter* Char = nullptr;
+					float OrigMax = 0.0f;
+					float OrigLimit = 0.0f;
+				};
+				std::vector<StripEntry> ToStrip;
+				{
+					std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+					for (auto& Pair : g_SavedNonLethalNpcs)
+					{
+						if (Pair.second.bAppliedHealthBuffer)
+						{
+							ToStrip.push_back({ Pair.first, Pair.second.OrigMaxResource, Pair.second.OrigMaxResourceLimit });
+							Pair.second.bAppliedHealthBuffer = false;
+						}
+					}
+				}
+				for (const auto& Entry : ToStrip)
+					SafeStripKindGunHealthBuffer(Entry.Char, Entry.OrigMax, Entry.OrigLimit);
+			}
+
 			const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
 			for (AActor* Actor : Actors)
 			{
+				bool bHasSavedOrigGodMode = false;
+				bool SavedOrigGodMode = false;
+				{
+					std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+					auto SavedIt = g_SavedNonLethalNpcs.find(static_cast<AReadyOrNotCharacter*>(Actor));
+					if (SavedIt != g_SavedNonLethalNpcs.end())
+					{
+						bHasSavedOrigGodMode = true;
+						SavedOrigGodMode = SavedIt->second.bGodMode;
+					}
+				}
+
 				AReadyOrNotCharacter* Char = nullptr;
 				uint8 OrigEnableIncap = 0;
 				bool bHasHealth = false;
 				bool bOrigGodMode = false;
+				bool bAppliedBuffer = false;
+				float OrigMaxResource = 0.0f;
+				float OrigMaxResourceLimit = 0.0f;
 				FName BonesBuf[16] = {};
 				int32 BoneCount = 0;
 				if (SafeReadAndPatchNonLethalNPC(
-						Actor, GVars.ReadyOrNotChar, &Char,
+						Actor, GVars.ReadyOrNotChar, bKindGunNow,
+						bHasSavedOrigGodMode, SavedOrigGodMode, &Char,
 						&OrigEnableIncap, &bHasHealth, &bOrigGodMode,
+						&bAppliedBuffer, &OrigMaxResource, &OrigMaxResourceLimit,
 						BonesBuf, 16, &BoneCount) && Char)
 				{
 					std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
-					if (g_SavedNonLethalNpcs.find(Char) == g_SavedNonLethalNpcs.end())
+					auto It = g_SavedNonLethalNpcs.find(Char);
+					if (It == g_SavedNonLethalNpcs.end())
 					{
 						SavedNonLethalNpcState State;
 						State.bEnableIncapacitation = OrigEnableIncap;
 						State.bHasHealth = bHasHealth;
 						State.bGodMode = bOrigGodMode;
+						State.bAppliedHealthBuffer = bAppliedBuffer;
+						State.OrigMaxResource = OrigMaxResource;
+						State.OrigMaxResourceLimit = OrigMaxResourceLimit;
 						if (BoneCount > 0)
 							State.HeadBones.assign(BonesBuf, BonesBuf + BoneCount);
 						g_SavedNonLethalNpcs.emplace(Char, std::move(State));
+					}
+					else if (bAppliedBuffer && !It->second.bAppliedHealthBuffer)
+					{
+						It->second.bAppliedHealthBuffer = true;
+						It->second.OrigMaxResource = OrigMaxResource;
+						It->second.OrigMaxResourceLimit = OrigMaxResourceLimit;
 					}
 				}
 			}
 		}
 		else
 		{
-			if (CVars.NonLethalBullets)
+			if (CVars.NonLethalBullets || CVars.KindGun)
 				return;
 
 			std::unordered_map<ABaseMagazineWeapon*, SavedNonLethalWeaponState> WeaponsToRestore;
@@ -2082,9 +2271,389 @@ void Cheats::UpdateNonLethalBullets()
 					S.bEnableIncapacitation,
 					S.bHasHealth,
 					S.bGodMode,
+					S.bAppliedHealthBuffer,
+					S.OrigMaxResource,
+					S.OrigMaxResourceLimit,
 					S.HeadBones.empty() ? nullptr : S.HeadBones.data(),
 					static_cast<int32>(S.HeadBones.size()));
 			}
 		}
 	});
+}
+
+namespace
+{
+	std::string TrimAndSanitizeCustomName(const std::string& Raw)
+	{
+		std::string Out;
+		Out.reserve(Raw.size());
+		for (char C : Raw)
+		{
+			if (C != '\r' && C != '\n')
+				Out.push_back(C);
+		}
+
+		const size_t First = Out.find_first_not_of(" \t");
+		if (First == std::string::npos)
+			return std::string();
+		const size_t Last = Out.find_last_not_of(" \t");
+		Out = Out.substr(First, Last - First + 1);
+
+		constexpr size_t MaxBytes = 64;
+		if (Out.size() > MaxBytes)
+		{
+			size_t End = MaxBytes;
+			while (End > 0 && (static_cast<unsigned char>(Out[End]) & 0xC0) == 0x80)
+				--End;
+			Out.resize(End);
+		}
+
+		return Out;
+	}
+
+	bool SafeReadPlayerNameRaw(APlayerState* PS, wchar_t* OutBuf, size_t BufCount)
+	{
+		if (!PS || IsBadReadPtr(PS, sizeof(void*)) || !PS->VTable || !OutBuf || BufCount == 0)
+			return false;
+
+		OutBuf[0] = L'\0';
+		__try
+		{
+			FString Name = PS->GetPlayerName();
+			const wchar_t* Raw = Name.CStr();
+			const int32 Num = Name.Num();
+			if (Raw && Num > 0 && !IsBadReadPtr(Raw, sizeof(wchar_t)))
+			{
+				size_t CopyLen = static_cast<size_t>(Num);
+				if (CopyLen > 0 && Raw[CopyLen - 1] == L'\0')
+					--CopyLen;
+				if (CopyLen >= BufCount)
+					CopyLen = BufCount - 1;
+				if (CopyLen > 0)
+					wcsncpy_s(OutBuf, BufCount, Raw, CopyLen);
+				OutBuf[CopyLen] = L'\0';
+			}
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			OutBuf[0] = L'\0';
+			DX12::Log("[SEH] SafeReadPlayerNameRaw exception 0x%08X (ps=%p)", GetExceptionCode(), (void*)PS);
+			return false;
+		}
+	}
+
+	bool SafeApplyPlayerNameRaw(UWorld* World, APlayerController* PC, APlayerState* PS, const wchar_t* WideName, int* OutHasAuth, int* OutHasGM)
+	{
+		if (OutHasAuth)
+			*OutHasAuth = 0;
+		if (OutHasGM)
+			*OutHasGM = 0;
+
+		if (!World || IsBadReadPtr(World, sizeof(void*)) || !World->VTable ||
+			!PC || IsBadReadPtr(PC, sizeof(void*)) || !PC->VTable ||
+			!PS || IsBadReadPtr(PS, sizeof(void*)) || !PS->VTable ||
+			!WideName || WideName[0] == L'\0')
+			return false;
+
+		__try
+		{
+			const bool bHasAuth = PC->HasAuthority();
+			const bool bHasGM = (World->AuthorityGameMode &&
+				!IsBadReadPtr(World->AuthorityGameMode, sizeof(void*)) &&
+				World->AuthorityGameMode->VTable);
+			if (OutHasAuth)
+				*OutHasAuth = bHasAuth ? 1 : 0;
+			if (OutHasGM)
+				*OutHasGM = bHasGM ? 1 : 0;
+
+			if (bHasAuth && bHasGM)
+			{
+				World->AuthorityGameMode->ChangeName(PC, FString(WideName), true);
+			}
+
+			FString Current = PS->GetPlayerName();
+			const bool bMatches = (Current.CStr() && wcscmp(Current.CStr(), WideName) == 0);
+			if (!bMatches)
+			{
+				PC->ServerChangeName(FString(WideName));
+				if (PS->IsA(AReadyOrNotPlayerState::StaticClass()))
+				{
+					static_cast<AReadyOrNotPlayerState*>(PS)->Server_SetPlayerName(
+						UKismetStringLibrary::Conv_StringToName(WideName));
+				}
+
+				if (bHasAuth)
+				{
+					FString Recheck = PS->GetPlayerName();
+					if (!Recheck.CStr() || wcscmp(Recheck.CStr(), WideName) != 0)
+					{
+						PC->SetName(FString(WideName));
+					}
+				}
+			}
+
+			PS->OnRep_PlayerName();
+
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeApplyPlayerNameRaw exception 0x%08X (pc=%p ps=%p)", GetExceptionCode(), (void*)PC, (void*)PS);
+			return false;
+		}
+	}
+
+	int SafeRefreshVoipWidgetsRaw(APlayerState* PS, const wchar_t* WideName)
+	{
+		if (!PS || !WideName || WideName[0] == L'\0')
+			return 0;
+
+		int Updated = 0;
+		__try
+		{
+			TUObjectArray* Objects = UObject::GObjects.GetTypedPtr();
+			UClass* VoipClass = UVOIPTalkerEntryWidget::StaticClass();
+			UClass* TextBlockClass = UTextBlock::StaticClass();
+			UFunction* SetTextFunc = TextBlockClass ? TextBlockClass->GetFunction("TextBlock", "SetText") : nullptr;
+			if (!Objects || !VoipClass || !SetTextFunc)
+				return 0;
+
+			struct TextBlockSetTextParams
+			{
+				FText InText;
+			};
+
+			const int32 Count = Objects->Num();
+			TextBlockSetTextParams Parms{};
+			Parms.InText = UKismetTextLibrary::Conv_StringToText(FString(WideName));
+			for (int32 i = 0; i < Count; ++i)
+			{
+				UObject* Obj = Objects->GetByIndex(i);
+				if (!Obj || IsBadReadPtr(Obj, sizeof(void*)) || !Obj->VTable || !Obj->Class)
+					continue;
+				if (!Obj->IsA(VoipClass))
+					continue;
+
+				UVOIPTalkerEntryWidget* Widget = static_cast<UVOIPTalkerEntryWidget*>(Obj);
+				if (Widget->PlayerState != PS)
+					continue;
+
+				UTextBlock* NameBlock = Widget->PlayerName;
+				if (!NameBlock || IsBadReadPtr(NameBlock, sizeof(void*)) || !NameBlock->VTable)
+					continue;
+
+				auto Flags = SetTextFunc->FunctionFlags;
+				SetTextFunc->FunctionFlags |= 0x400;
+				NameBlock->ProcessEvent(SetTextFunc, &Parms);
+				SetTextFunc->FunctionFlags = Flags;
+				++Updated;
+			}
+			return Updated;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeRefreshVoipWidgetsRaw exception 0x%08X (ps=%p)", GetExceptionCode(), (void*)PS);
+			return Updated;
+		}
+	}
+}
+
+void Cheats::SyncCustomPlayerNameBuffer()
+{
+	const std::string Sanitized = TrimAndSanitizeCustomName(TextVars.CustomPlayerName);
+	std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+	g_ActiveCustomNameUtf8 = Sanitized;
+}
+
+bool Cheats::CopyCustomPlayerNameUtf8(char* OutBuf, size_t BufSize)
+{
+	if (!OutBuf || BufSize == 0)
+		return false;
+
+	OutBuf[0] = '\0';
+	std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+	if (g_ActiveCustomNameUtf8.empty())
+		return false;
+
+	const size_t CopyLen = (g_ActiveCustomNameUtf8.size() < BufSize - 1)
+		? g_ActiveCustomNameUtf8.size()
+		: (BufSize - 1);
+	std::memcpy(OutBuf, g_ActiveCustomNameUtf8.data(), CopyLen);
+	OutBuf[CopyLen] = '\0';
+	return CopyLen > 0;
+}
+
+void Cheats::UpdateCustomPlayerName()
+{
+	if (Utils::bIsLoading.load())
+		return;
+
+	static bool s_WasEnabled = false;
+	static uint64_t s_LastRevision = 0;
+	static UWorld* s_LastWorld = nullptr;
+	static uint64_t s_LastEnqueueMs = 0;
+
+	const bool bEnabled = CVars.CustomPlayerName;
+	const uint64_t Rev = g_CustomNameRevision.load(std::memory_order_acquire);
+	const bool bToggled = (bEnabled != s_WasEnabled);
+	const bool bRevChanged = (Rev != s_LastRevision);
+	const bool bWorldChanged = (GVars.World != s_LastWorld);
+
+	if (bToggled || bRevChanged)
+		SyncCustomPlayerNameBuffer();
+
+	if (!bEnabled && !bToggled && !bRevChanged && !bWorldChanged)
+		return;
+
+	const uint64_t NowMs = GetTickCount64();
+	if (bEnabled && !bToggled && !bRevChanged && !bWorldChanged &&
+		s_LastEnqueueMs != 0 && (NowMs - s_LastEnqueueMs) < 500)
+		return;
+
+	bool bExpected = false;
+	if (!g_CustomPlayerNamePending.compare_exchange_strong(bExpected, true, std::memory_order_acq_rel))
+		return;
+
+	s_WasEnabled = bEnabled;
+	s_LastRevision = Rev;
+	s_LastWorld = GVars.World;
+	s_LastEnqueueMs = NowMs;
+
+	const bool bForceApply = (bToggled || bRevChanged || bWorldChanged);
+	Cheats::EnqueueGameThreadAction([bForceApply]()
+	{
+		g_CustomPlayerNamePending.store(false, std::memory_order_release);
+
+		if (Utils::bIsLoading.load())
+			return;
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != GVars.World)
+			return;
+
+		APlayerController* PC = GVars.PlayerController;
+		if (!PC || !IsValidInfoActor(PC))
+			return;
+
+		APlayerState* PS = PC->PlayerState;
+		if (!PS || !IsValidInfoActor(PS))
+			return;
+
+		wchar_t CurrentBuf[256] = {};
+		if (!SafeReadPlayerNameRaw(PS, CurrentBuf, IM_ARRAYSIZE(CurrentBuf)))
+			return;
+
+		const std::string CurrentNameUtf8 = UtfN::WStringToString(std::wstring(CurrentBuf));
+		const uint64_t TickMs = GetTickCount64();
+		std::string DesiredName;
+		{
+			std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+			g_CurrentDisplayPlayerName = CurrentNameUtf8;
+
+			if (g_OriginalPlayerName.empty() && !CurrentNameUtf8.empty())
+				g_OriginalPlayerName = CurrentNameUtf8;
+
+			DesiredName = CVars.CustomPlayerName
+				? g_ActiveCustomNameUtf8
+				: g_OriginalPlayerName;
+
+			if (DesiredName.empty())
+				return;
+
+			if (CurrentNameUtf8 == DesiredName)
+			{
+				g_CustomNameRetryCount = 0;
+				g_LastCustomNamePlayerState = PS;
+				g_LastAttemptedPlayerName = DesiredName;
+				if (!bForceApply)
+					return;
+			}
+			else
+			{
+				if (!bForceApply)
+				{
+					if (PS == g_LastCustomNamePlayerState && DesiredName == g_LastAttemptedPlayerName)
+					{
+						if (g_CustomNameRetryCount >= 3 || (TickMs - g_LastCustomNameAttemptMs) < 2000)
+							return;
+					}
+					else
+					{
+						g_CustomNameRetryCount = 0;
+					}
+				}
+				else
+				{
+					g_CustomNameRetryCount = 0;
+				}
+
+				g_LastCustomNamePlayerState = PS;
+				g_LastAttemptedPlayerName = DesiredName;
+				g_LastCustomNameAttemptMs = TickMs;
+				++g_CustomNameRetryCount;
+			}
+		}
+
+		const std::wstring WideName = UtfN::StringToWString(DesiredName);
+		if (WideName.empty())
+			return;
+
+		if (CurrentNameUtf8 == DesiredName)
+		{
+			const int VoipRefreshed = SafeRefreshVoipWidgetsRaw(PS, WideName.c_str());
+			if (VoipRefreshed > 0)
+			{
+				DX12::Log("[CustomID] refreshed existing voipRefreshed=%d name='%s'",
+					VoipRefreshed, DesiredName.c_str());
+			}
+			return;
+		}
+
+		int bHasAuth = 0;
+		int bHasGM = 0;
+		if (!SafeApplyPlayerNameRaw(LiveWorld, PC, PS, WideName.c_str(), &bHasAuth, &bHasGM))
+			return;
+
+		const int VoipRefreshed = SafeRefreshVoipWidgetsRaw(PS, WideName.c_str());
+
+		wchar_t AfterBuf[256] = {};
+		std::string AfterUtf8 = CurrentNameUtf8;
+		if (SafeReadPlayerNameRaw(PS, AfterBuf, IM_ARRAYSIZE(AfterBuf)))
+		{
+			AfterUtf8 = UtfN::WStringToString(std::wstring(AfterBuf));
+			std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+			g_CurrentDisplayPlayerName = AfterUtf8;
+		}
+
+		DX12::Log("[CustomID] before='%s' target='%s' after='%s' auth=%d gm=%d voipRefreshed=%d",
+			CurrentNameUtf8.c_str(), DesiredName.c_str(), AfterUtf8.c_str(), bHasAuth, bHasGM, VoipRefreshed);
+	});
+}
+
+void Cheats::ApplyCustomPlayerNameNow()
+{
+	const std::string Sanitized = TrimAndSanitizeCustomName(TextVars.CustomPlayerName);
+	if (Sanitized.empty())
+		return;
+
+	TextVars.CustomPlayerName = Sanitized;
+	{
+		std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+		g_ActiveCustomNameUtf8 = Sanitized;
+	}
+	CVars.CustomPlayerName = true;
+	g_CustomNameRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void Cheats::RestoreOriginalPlayerName()
+{
+	CVars.CustomPlayerName = false;
+	g_CustomNameRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::string Cheats::GetCachedPlayerName()
+{
+	std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+	return g_CurrentDisplayPlayerName;
 }

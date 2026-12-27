@@ -120,7 +120,6 @@ void GUI::RenderMenu()
 
 			ImGui::Checkbox(Localization::T("SILENT_AIM"), &CVars.SilentAim);
 			AddDefaultTooltip(Localization::T("NOT_PERFECT_YET_USE_WITH_CAUTION"));
-			HostOnlyTooltip();
 
 			ImGui::Checkbox(Localization::T("ESP"), &CVars.ESP);
 
@@ -131,6 +130,28 @@ void GUI::RenderMenu()
 			if (ImGui::SliderFloat(Localization::T("FOV"), &CVars.FOV, 0.1f, 179.9f))
 			{
 				Cheats::ChangeFOV();
+			}
+
+			ImGui::Separator();
+			ImGui::Checkbox(Localization::T("CUSTOM_PLAYER_NAME"), &CVars.CustomPlayerName);
+			AddDefaultTooltip(Localization::T("CUSTOM_PLAYER_NAME_TOOLTIP"));
+			if (ImGui::InputText(Localization::T("CUSTOM_PLAYER_NAME_INPUT"), &TextVars.CustomPlayerName, ImGuiInputTextFlags_EnterReturnsTrue))
+			{
+				Cheats::ApplyCustomPlayerNameNow();
+			}
+			if (ImGui::Button(Localization::T("APPLY_CUSTOM_NAME")))
+			{
+				Cheats::ApplyCustomPlayerNameNow();
+			}
+			ImGui::SameLine();
+			if (ImGui::Button(Localization::T("RESTORE_ORIGINAL_NAME")))
+			{
+				Cheats::RestoreOriginalPlayerName();
+			}
+			const std::string CachedPlayerName = Cheats::GetCachedPlayerName();
+			if (!CachedPlayerName.empty())
+			{
+				ImGui::Text(Localization::T("CURRENT_INGAME_ID_S"), CachedPlayerName.c_str());
 			}
 
 			ImGui::EndTabItem();
@@ -167,8 +188,13 @@ void GUI::RenderMenu()
 
 			ImGui::Checkbox(Localization::T("TRIGGERBOT"), &CVars.TriggerBot);
 
-			ImGui::Checkbox(Localization::T("NON_LETHAL_BULLETS"), &CVars.NonLethalBullets);
+			if (ImGui::Checkbox(Localization::T("NON_LETHAL_BULLETS"), &CVars.NonLethalBullets) && CVars.NonLethalBullets)
+				CVars.KindGun = false;
 			AddDefaultTooltip(Localization::T("NON_LETHAL_BULLETS_TOOLTIP"));
+
+			if (ImGui::Checkbox(Localization::T("KIND_GUN"), &CVars.KindGun) && CVars.KindGun)
+				CVars.NonLethalBullets = false;
+			AddDefaultTooltip(Localization::T("KIND_GUN_TOOLTIP"));
 
 			ImGui::EndTabItem();
 		}
@@ -205,6 +231,7 @@ void GUI::RenderMenu()
 
 			if (ImGui::Button(Localization::T("COLLECT_ALL_EVIDENCE")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::GetAllEvidence(); });
+			HostOnlyTooltip();
 
 			if (ImGui::Button(Localization::T("AUTO_WIN")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::AutoWin(); });

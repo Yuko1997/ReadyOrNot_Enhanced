@@ -78,12 +78,27 @@ namespace
 
 		SanitizeFloat(CVars.FOV, 1.0f, 180.0f, 120.0f);
 		SanitizeFloat(CVars.Speed, 0.1f, 100.0f, 1.0f);
+		if (CVars.KindGun && CVars.NonLethalBullets)
+			CVars.NonLethalBullets = false;
 
 		const size_t MaxBoneNameLength = 64;
 		if (TextVars.AimbotBone.size() > MaxBoneNameLength) TextVars.AimbotBone = "Head";
 		if (TextVars.SilentAimBone.size() > MaxBoneNameLength) TextVars.SilentAimBone = "Head";
 		if (TextVars.AimbotBone.empty()) TextVars.AimbotBone = "Head";
 		if (TextVars.SilentAimBone.empty()) TextVars.SilentAimBone = "Head";
+
+		TextVars.CustomPlayerName.erase(
+			std::remove_if(TextVars.CustomPlayerName.begin(), TextVars.CustomPlayerName.end(),
+				[](char c) { return c == '\r' || c == '\n'; }),
+			TextVars.CustomPlayerName.end());
+		constexpr size_t MaxCustomNameBytes = 64;
+		if (TextVars.CustomPlayerName.size() > MaxCustomNameBytes)
+		{
+			size_t End = MaxCustomNameBytes;
+			while (End > 0 && (static_cast<unsigned char>(TextVars.CustomPlayerName[End]) & 0xC0) == 0x80)
+				--End;
+			TextVars.CustomPlayerName.resize(End);
+		}
 	}
 
 	std::string ResolveConfigPath()
@@ -232,12 +247,15 @@ std::string SerializeSettings()
 	PUT_B("cvars", ForceOfficialScore, CVars.ForceOfficialScore);
 	PUT_B("cvars", LobbyWeapons, CVars.LobbyWeapons);
 	PUT_B("cvars", NonLethalBullets, CVars.NonLethalBullets);
+	PUT_B("cvars", KindGun, CVars.KindGun);
+	PUT_B("cvars", CustomPlayerName, CVars.CustomPlayerName);
 
 	Out << "\n[text]\n";
 	PUT_S("text", AimbotBone, TextVars.AimbotBone);
 	PUT_S("text", SilentAimBone, TextVars.SilentAimBone);
 	PUT_S("text", DebugFunctionNameMustInclude, TextVars.DebugFunctionNameMustInclude);
 	PUT_S("text", DebugFunctionObjectMustInclude, TextVars.DebugFunctionObjectMustInclude);
+	PUT_S("text", CustomPlayerName, TextVars.CustomPlayerName);
 
 #undef PUT_B
 #undef PUT_I
@@ -447,11 +465,14 @@ void ConfigManager::LoadSettings()
 	GetBool("cvars.ForceOfficialScore", CVars.ForceOfficialScore);
 	GetBool("cvars.LobbyWeapons", CVars.LobbyWeapons);
 	GetBool("cvars.NonLethalBullets", CVars.NonLethalBullets);
+	GetBool("cvars.KindGun", CVars.KindGun);
+	GetBool("cvars.CustomPlayerName", CVars.CustomPlayerName);
 
 	GetString("text.AimbotBone", TextVars.AimbotBone);
 	GetString("text.SilentAimBone", TextVars.SilentAimBone);
 	GetString("text.DebugFunctionNameMustInclude", TextVars.DebugFunctionNameMustInclude);
 	GetString("text.DebugFunctionObjectMustInclude", TextVars.DebugFunctionObjectMustInclude);
+	GetString("text.CustomPlayerName", TextVars.CustomPlayerName);
 
 	SanitizeSettings();
 	Localization::CurrentLanguage = MiscSettings.CurrentLanguage;

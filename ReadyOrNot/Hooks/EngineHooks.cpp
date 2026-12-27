@@ -13,6 +13,7 @@ extern std::atomic<int> g_ResizeCount;
 extern std::atomic<int> g_WndProcCount;
 extern std::atomic<int> g_ProcessEventCount;
 extern std::atomic<int> g_LobbyFiringRangeHookCount;
+extern std::atomic<int> g_SteamNameHookCount;
 extern std::atomic<bool> Cleaning;
 extern std::atomic<bool> Resizing;
 extern WNDPROC oWndProc;
@@ -150,6 +151,7 @@ namespace
 		if (CVars.InfAmmo) Cheats::ToggleInfAmmo();
 		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
 		Cheats::UpdateNonLethalBullets();
+		Cheats::UpdateCustomPlayerName();
 	}
 
 	void RunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
@@ -364,24 +366,18 @@ static void UnhookResizeBuffers()
 	// ResizeBuffers is hooked via MinHook; MH_DisableHook(MH_ALL_HOOKS) restores it.
 }
 
-HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval, UINT Flags)
+static std::atomic<bool> g_InsidePresent{ false };
+static std::atomic<uint64_t> g_PresentTotalCalls{ 0 };
+static std::atomic<uint64_t> g_Present1TotalCalls{ 0 };
+
+static void RunPresentOverlay(IDXGISwapChain* SwapChain, const char* EntryTag)
 {
-	AtomicScope PresentScope(g_PresentCount);
-
-	if (Cleaning.load())
-		return Engine::oPresent(SwapChain, SyncInterval, Flags);
-
-	if (Resizing.load())
-		return Engine::oPresent(SwapChain, SyncInterval, Flags);
-
-	// Recursive protection
-	static std::atomic<bool> inside_present{ false };
-	if (inside_present.exchange(true))
-		return Engine::oPresent(SwapChain, SyncInterval, Flags);
+	static bool platformReady = false;
+	static int callCount = 0;
 
 	if (!init)
 	{
-		static bool platformReady = false;
+		++callCount;
 
 		SwapChain->GetDesc(&Engine::sd);
 		HWND hwnd = Engine::sd.OutputWindow;
@@ -393,7 +389,9 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 		if (!FirstPresentLogged)
 		{
 			FirstPresentLogged = true;
-			DX12::Log("[Init] first hkPresent SwapChain=%p hwnd=%p bD3D11=%d", (void*)SwapChain, (void*)hwnd, (int)bD3D11);
+			void** scVtbl = *reinterpret_cast<void***>(SwapChain);
+			void* scVtbl8 = scVtbl ? scVtbl[8] : nullptr;
+			DX12::Log("[Init] first %s SwapChain=%p scVtbl8=%p hwnd=%p bD3D11=%d", EntryTag, (void*)SwapChain, scVtbl8, (void*)hwnd, (int)bD3D11);
 		}
 
 		if (bD3D11)
@@ -434,14 +432,18 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 				init = true;
 			}
 		}
+
+		if (!init && (callCount == 1 || callCount == 2 || callCount == 5 || callCount == 15))
+		{
+			DX12::Log("[Init] %s call=%d init=%d platform=%d dx12Active=%d",
+				EntryTag, callCount, (int)init, (int)platformReady, (int)DX12::IsActive());
+		}
 	}
 
 	const bool bBackendReady = Engine::bD3D12 ? DX12::IsActive() : (Engine::pRenderTargetView != nullptr);
 
-	if (!init || !ImGui::GetCurrentContext() || !bBackendReady) {
-		inside_present.store(false);
-		return Engine::oPresent(SwapChain, SyncInterval, Flags);
-	}
+	if (!init || !ImGui::GetCurrentContext() || !bBackendReady)
+		return;
 
 	// Update display size
 	ImGui::GetIO().DisplaySize = ImVec2((float)Engine::sd.BufferDesc.Width, (float)Engine::sd.BufferDesc.Height);
@@ -489,8 +491,7 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 	if (bSkipRender)
 	{
 		ImGui::EndFrame();
-		inside_present.store(false);
-		return Engine::oPresent(SwapChain, SyncInterval, Flags);
+		return;
 	}
 
 	ImGui::Render();
@@ -530,12 +531,58 @@ HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval
 			PerfFrames = 0;
 		}
 	}
-	
-	inside_present.store(false);
-	HRESULT hr = Engine::oPresent(SwapChain, SyncInterval, Flags);
-	if (bTrace) DX12::Log("[frame %d] present hr=0x%08X", TraceFrame, (unsigned)hr);
+
 	TraceFrame++;
-	return hr;
+}
+
+HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval, UINT Flags)
+{
+	g_PresentTotalCalls.fetch_add(1, std::memory_order_relaxed);
+	AtomicScope PresentScope(g_PresentCount);
+
+	if (Cleaning.load() || Resizing.load())
+		return Engine::oPresent(SwapChain, SyncInterval, Flags);
+
+	if (g_InsidePresent.exchange(true))
+	{
+		static bool LoggedSkip = false;
+		if (!init && !LoggedSkip)
+		{
+			LoggedSkip = true;
+			DX12::Log("[Init] hkPresent skipped: g_InsidePresent already true");
+		}
+		return Engine::oPresent(SwapChain, SyncInterval, Flags);
+	}
+
+	RunPresentOverlay(SwapChain, "hkPresent");
+
+	g_InsidePresent.store(false);
+	return Engine::oPresent(SwapChain, SyncInterval, Flags);
+}
+
+HRESULT __stdcall Engine::hkPresent1(IDXGISwapChain1* SwapChain, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS* PresentParameters)
+{
+	g_Present1TotalCalls.fetch_add(1, std::memory_order_relaxed);
+	AtomicScope PresentScope(g_PresentCount);
+
+	if (Cleaning.load() || Resizing.load())
+		return Engine::oPresent1(SwapChain, SyncInterval, PresentFlags, PresentParameters);
+
+	if (g_InsidePresent.exchange(true))
+	{
+		static bool LoggedSkip1 = false;
+		if (!init && !LoggedSkip1)
+		{
+			LoggedSkip1 = true;
+			DX12::Log("[Init] hkPresent1 skipped: g_InsidePresent already true");
+		}
+		return Engine::oPresent1(SwapChain, SyncInterval, PresentFlags, PresentParameters);
+	}
+
+	RunPresentOverlay(SwapChain, "hkPresent1");
+
+	g_InsidePresent.store(false);
+	return Engine::oPresent1(SwapChain, SyncInterval, PresentFlags, PresentParameters);
 }
 
 
@@ -582,6 +629,7 @@ static void Cleanup(HMODULE hModule)
 	CVars.ForceOfficialScore = false;
 	CVars.LobbyWeapons = false;
 	CVars.NonLethalBullets = false;
+	CVars.KindGun = false;
 
 	// Restore WndProc only if we are still the top subclass; keep oWndProc valid for passthrough
 	if (g_hWnd && oWndProc) {
@@ -609,6 +657,7 @@ static void Cleanup(HMODULE hModule)
 			g_WndProcCount.load() == 0 &&
 			g_ProcessEventCount.load() == 0 &&
 			g_LobbyFiringRangeHookCount.load() == 0 &&
+			g_SteamNameHookCount.load() == 0 &&
 			DX12::InFlightCommandLists() == 0;
 	};
 
@@ -623,10 +672,10 @@ static void Cleanup(HMODULE hModule)
 	if (!AreAllHooksDrained())
 	{
 		bCanUnloadModule = false;
-		DX12::Log("[Cleanup] hooks still in flight (present=%d resize=%d wndproc=%d pe=%d lobby=%d exec=%d); skipping FreeLibrary for safety",
+		DX12::Log("[Cleanup] hooks still in flight (present=%d resize=%d wndproc=%d pe=%d lobby=%d steam=%d exec=%d); skipping FreeLibrary for safety",
 			g_PresentCount.load(), g_ResizeCount.load(), g_WndProcCount.load(),
 			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(),
-			DX12::InFlightCommandLists());
+			g_SteamNameHookCount.load(), DX12::InFlightCommandLists());
 	}
 
 	if (bCanUnloadModule)
@@ -646,10 +695,13 @@ static void Cleanup(HMODULE hModule)
 		}
 	}
 
-	if (Engine::bD3D12) DX12::SafeShutdown();
-	else if (ImGui::GetCurrentContext()) ImGui_ImplDX11_Shutdown();
+	DX12::SafeShutdown();
 	if (ImGui::GetCurrentContext()) {
-		ImGui_ImplWin32_Shutdown();
+		ImGuiIO& io = ImGui::GetIO();
+		if (!Engine::bD3D12 && io.BackendRendererUserData != nullptr)
+			ImGui_ImplDX11_Shutdown();
+		if (io.BackendPlatformUserData != nullptr)
+			ImGui_ImplWin32_Shutdown();
 		ImGui::DestroyContext();
 	}
 
@@ -722,6 +774,7 @@ DWORD MainThread(HMODULE hModule)
 
 	Localization::Initialize();
 	ConfigManager::LoadSettings();
+	Cheats::SyncCustomPlayerNameBuffer();
 	MiscSettings.CurrentLanguage = Localization::CurrentLanguage;
 	DX12::Log("[Init] ConfigManager::LoadSettings done");
 
@@ -747,6 +800,8 @@ DWORD MainThread(HMODULE hModule)
 		Cleanup(hModule);
 		return 0;
 	}
+
+	Hooks::HookSteamPersonaName();
 
 	Sleep(1000); // Wait a second to ensure everything is loaded	
 

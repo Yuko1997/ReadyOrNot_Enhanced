@@ -31,11 +31,13 @@ namespace
 	D3D12_CPU_DESCRIPTOR_HANDLE	g_RtvHandles[8] = {};
 	IDXGISwapChain*				g_BoundSwapChain = nullptr;
 	IDXGISwapChain3*			g_SwapChain3 = nullptr;
-	void*						g_HookedExecuteTarget = nullptr;
+	void*						g_HookedExecuteTargets[2] = {};
 	bool						g_Active = false;
 	bool						g_InitFailed = false;
 	bool						g_RenderDisabled = false;
 	bool						g_QueueProbeAttempted = false;
+	bool						g_NativeQueueProbeAttempted = false;
+	int							g_QueueWaitFrames = 0;
 	std::atomic<int>			g_ExecuteInFlight{ 0 };
 	int							g_FrameIndex = 0;
 	UINT						g_BufferCount = 0;
@@ -45,9 +47,9 @@ namespace
 	std::vector<UINT>			g_SrvFreeSlots;
 
 	using tExecuteCommandLists = void (STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
-	tExecuteCommandLists oExecuteCommandLists = nullptr;
+	tExecuteCommandLists oExecuteCommandLists[2] = {};
 
-	void STDMETHODCALLTYPE hkExecuteCommandLists(ID3D12CommandQueue* Queue, UINT NumCommandLists, ID3D12CommandList* const* CommandLists)
+	void HandleExecuteCommandLists(int Slot, ID3D12CommandQueue* Queue, UINT NumCommandLists, ID3D12CommandList* const* CommandLists)
 	{
 		g_ExecuteInFlight.fetch_add(1);
 
@@ -58,20 +60,42 @@ namespace
 				DX12::CaptureCommandQueue(Queue);
 		}
 
-		oExecuteCommandLists(Queue, NumCommandLists, CommandLists);
+		if (oExecuteCommandLists[Slot])
+			oExecuteCommandLists[Slot](Queue, NumCommandLists, CommandLists);
 		g_ExecuteInFlight.fetch_sub(1);
 	}
 
-	bool InstallExecuteHook(void** VTable)
+	void STDMETHODCALLTYPE hkExecuteCommandLists0(ID3D12CommandQueue* Queue, UINT NumCommandLists, ID3D12CommandList* const* CommandLists)
 	{
-		if (!VTable || !VTable[10]) return false;
-		if (g_HookedExecuteTarget == VTable[10]) return true;
+		HandleExecuteCommandLists(0, Queue, NumCommandLists, CommandLists);
+	}
 
-		const MH_STATUS CreateStatus = MH_CreateHook(VTable[10], &hkExecuteCommandLists, reinterpret_cast<void**>(&oExecuteCommandLists));
+	void STDMETHODCALLTYPE hkExecuteCommandLists1(ID3D12CommandQueue* Queue, UINT NumCommandLists, ID3D12CommandList* const* CommandLists)
+	{
+		HandleExecuteCommandLists(1, Queue, NumCommandLists, CommandLists);
+	}
+
+	bool InstallExecuteHook(int Slot, void** VTable, const char* Tag)
+	{
+		if (Slot < 0 || Slot >= 2 || !VTable || !VTable[10]) return false;
+		void* Target = VTable[10];
+		for (int i = 0; i < 2; ++i)
+		{
+			if (g_HookedExecuteTargets[i] == Target)
+				return true;
+		}
+
+		void* Detour = (Slot == 0) ? reinterpret_cast<void*>(&hkExecuteCommandLists0) : reinterpret_cast<void*>(&hkExecuteCommandLists1);
+		const MH_STATUS CreateStatus = MH_CreateHook(Target, Detour, reinterpret_cast<void**>(&oExecuteCommandLists[Slot]));
+		const MH_STATUS EnableStatus = (CreateStatus == MH_OK || CreateStatus == MH_ERROR_ALREADY_CREATED)
+			? MH_EnableHook(Target)
+			: CreateStatus;
+		DX12::Log("[DX12] InstallExecuteHook(%s) target=%p create=%d enable=%d", Tag ? Tag : "?", Target, (int)CreateStatus, (int)EnableStatus);
+
 		if (CreateStatus != MH_OK && CreateStatus != MH_ERROR_ALREADY_CREATED) return false;
-		if (CreateStatus == MH_OK && MH_EnableHook(VTable[10]) != MH_OK) return false;
+		if (EnableStatus != MH_OK && EnableStatus != MH_ERROR_ENABLED) return false;
 
-		g_HookedExecuteTarget = VTable[10];
+		g_HookedExecuteTargets[Slot] = Target;
 		return true;
 	}
 
@@ -207,7 +231,10 @@ void DX12::CaptureCommandQueue(ID3D12CommandQueue* Queue)
 
 	ID3D12CommandQueue* Expected = nullptr;
 	if (g_Queue.compare_exchange_strong(Expected, Queue, std::memory_order_acq_rel, std::memory_order_acquire))
+	{
 		Queue->AddRef();
+		DX12::Log("[DX12] CaptureCommandQueue queue=%p", (void*)Queue);
+	}
 }
 
 bool DX12::IsActive()
@@ -258,8 +285,11 @@ bool DX12::Init(HWND Hwnd, IDXGISwapChain* SwapChain)
 
 	if (!Queue)
 	{
-		static int QueueWaitFrames = 0;
-		if (++QueueWaitFrames > 900)
+		++g_QueueWaitFrames;
+		if (g_QueueWaitFrames == 30 || g_QueueWaitFrames == 120)
+			DX12::Log("[DX12] waiting for command queue (frame=%d)", g_QueueWaitFrames);
+
+		if (g_QueueWaitFrames > 900)
 		{
 			DX12::Log("[DX12] no command queue captured, overlay disabled");
 			g_InitFailed = true;
@@ -276,9 +306,37 @@ bool DX12::Init(HWND Hwnd, IDXGISwapChain* SwapChain)
 			ID3D12CommandQueue* ProbeQueue = nullptr;
 			if (SUCCEEDED(g_Device->CreateCommandQueue(&QueueDesc, IID_PPV_ARGS(&ProbeQueue))) && ProbeQueue)
 			{
-				InstallExecuteHook(*reinterpret_cast<void***>(ProbeQueue));
+				InstallExecuteHook(0, *reinterpret_cast<void***>(ProbeQueue), "game-device");
 				ProbeQueue->Release();
 				DX12::Log("[DX12] queue hook installed from game device");
+			}
+		}
+
+		if (!g_NativeQueueProbeAttempted && g_QueueWaitFrames >= 15)
+		{
+			g_NativeQueueProbeAttempted = true;
+
+			ID3D12Device* NativeDev = nullptr;
+			if (SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&NativeDev))) && NativeDev)
+			{
+				D3D12_COMMAND_QUEUE_DESC QueueDesc = {};
+				QueueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+
+				ID3D12CommandQueue* NativeQueue = nullptr;
+				if (SUCCEEDED(NativeDev->CreateCommandQueue(&QueueDesc, IID_PPV_ARGS(&NativeQueue))) && NativeQueue)
+				{
+					InstallExecuteHook(1, *reinterpret_cast<void***>(NativeQueue), "native-device");
+					NativeQueue->Release();
+				}
+				else
+				{
+					DX12::Log("[DX12] native fallback CreateCommandQueue failed");
+				}
+				NativeDev->Release();
+			}
+			else
+			{
+				DX12::Log("[DX12] native fallback D3D12CreateDevice failed");
 			}
 		}
 
@@ -286,17 +344,34 @@ bool DX12::Init(HWND Hwnd, IDXGISwapChain* SwapChain)
 	}
 
 	DXGI_SWAP_CHAIN_DESC Desc = {};
-	if (FAILED(SwapChain->GetDesc(&Desc))) return false;
-	if (Desc.BufferCount == 0 || Desc.BufferCount > 8) return false;
-
-	// The queue is known now; drop the ExecuteCommandLists hook so Streamline/DLSS-G keeps its
-	// own interception chain untouched while frames are generated.
-	if (g_HookedExecuteTarget)
+	const HRESULT DescHr = SwapChain->GetDesc(&Desc);
+	if (FAILED(DescHr) || Desc.BufferCount == 0 || Desc.BufferCount > 8)
 	{
-		MH_DisableHook(g_HookedExecuteTarget);
-		g_HookedExecuteTarget = nullptr;
-		DX12::Log("[DX12] queue captured, ExecuteCommandLists hook removed");
+		static bool LoggedInvalidDesc = false;
+		if (!LoggedInvalidDesc)
+		{
+			LoggedInvalidDesc = true;
+			DX12::Log("[DX12] GetDesc invalid (hr=0x%08lX buffers=%u)", DescHr, (unsigned)Desc.BufferCount);
+		}
+		return false;
 	}
+
+	// The queue is known now; drop the ExecuteCommandLists hook(s) so Streamline/DLSS-G keeps its
+	// own interception chain untouched while frames are generated.
+	if (g_HookedExecuteTargets[0] || g_HookedExecuteTargets[1])
+		DX12::Log("[DX12] disabling ExecuteCommandLists hook(s)...");
+	bool bRemovedAnyHook = false;
+	for (int i = 0; i < 2; ++i)
+	{
+		if (g_HookedExecuteTargets[i])
+		{
+			MH_DisableHook(g_HookedExecuteTargets[i]);
+			g_HookedExecuteTargets[i] = nullptr;
+			bRemovedAnyHook = true;
+		}
+	}
+	if (bRemovedAnyHook)
+		DX12::Log("[DX12] queue captured, ExecuteCommandLists hook(s) removed");
 
 	DX12::Log("[DX12] device=%p queue=%p buffers=%u format=%u", (void*)g_Device, (void*)Queue, Desc.BufferCount, (unsigned)Desc.BufferDesc.Format);
 
@@ -310,7 +385,8 @@ bool DX12::Init(HWND Hwnd, IDXGISwapChain* SwapChain)
 		HeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		HeapDesc.NumDescriptors = SrvHeapSize;
 		HeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-		if (FAILED(g_Device->CreateDescriptorHeap(&HeapDesc, IID_PPV_ARGS(&g_SrvHeap)))) return false;
+		const HRESULT Hr = g_Device->CreateDescriptorHeap(&HeapDesc, IID_PPV_ARGS(&g_SrvHeap));
+		if (FAILED(Hr)) { DX12::Log("[DX12] CreateDescriptorHeap(SRV) failed hr=0x%08lX", Hr); return false; }
 		g_SrvDescriptorSize = g_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	}
 
@@ -319,7 +395,8 @@ bool DX12::Init(HWND Hwnd, IDXGISwapChain* SwapChain)
 		D3D12_DESCRIPTOR_HEAP_DESC HeapDesc = {};
 		HeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
 		HeapDesc.NumDescriptors = 8;
-		if (FAILED(g_Device->CreateDescriptorHeap(&HeapDesc, IID_PPV_ARGS(&g_RtvHeap)))) return false;
+		const HRESULT Hr = g_Device->CreateDescriptorHeap(&HeapDesc, IID_PPV_ARGS(&g_RtvHeap));
+		if (FAILED(Hr)) { DX12::Log("[DX12] CreateDescriptorHeap(RTV) failed hr=0x%08lX", Hr); return false; }
 		g_RtvDescriptorSize = g_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 	}
 
@@ -327,24 +404,28 @@ bool DX12::Init(HWND Hwnd, IDXGISwapChain* SwapChain)
 	{
 		for (int i = 0; i < FramesInFlight; i++)
 		{
-			if (FAILED(g_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_Allocators[i]))))
-				return false;
+			const HRESULT Hr = g_Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_Allocators[i]));
+			if (FAILED(Hr)) { DX12::Log("[DX12] CreateCommandAllocator[%d] failed hr=0x%08lX", i, Hr); return false; }
 		}
 
-		if (FAILED(g_Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_Allocators[0], nullptr, IID_PPV_ARGS(&g_CommandList))))
-			return false;
+		const HRESULT Hr = g_Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_Allocators[0], nullptr, IID_PPV_ARGS(&g_CommandList));
+		if (FAILED(Hr)) { DX12::Log("[DX12] CreateCommandList failed hr=0x%08lX", Hr); return false; }
 		g_CommandList->Close();
 	}
 
 	if (!g_Fence)
 	{
-		if (FAILED(g_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_Fence)))) return false;
+		const HRESULT Hr = g_Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_Fence));
+		if (FAILED(Hr)) { DX12::Log("[DX12] CreateFence failed hr=0x%08lX", Hr); return false; }
 		g_FenceEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-		if (!g_FenceEvent) return false;
+		if (!g_FenceEvent) { DX12::Log("[DX12] CreateEventA(FenceEvent) failed err=%lu", GetLastError()); return false; }
 	}
 
 	if (!g_BackBuffers[0] && !CreateRenderTargets(SwapChain))
+	{
+		DX12::Log("[DX12] CreateRenderTargets failed");
 		return false;
+	}
 
 	if (!g_SwapChain3)
 		SwapChain->QueryInterface(IID_PPV_ARGS(&g_SwapChain3));
@@ -498,10 +579,15 @@ void DX12::Shutdown()
 			ImGui_ImplDX12_Shutdown();
 	}
 
-	g_HookedExecuteTarget = nullptr;
+	g_HookedExecuteTargets[0] = nullptr;
+	g_HookedExecuteTargets[1] = nullptr;
+	oExecuteCommandLists[0] = nullptr;
+	oExecuteCommandLists[1] = nullptr;
 	g_InitFailed = false;
 	g_RenderDisabled = false;
 	g_QueueProbeAttempted = false;
+	g_NativeQueueProbeAttempted = false;
+	g_QueueWaitFrames = 0;
 	g_FrameIndex = 0;
 	g_BufferCount = 0;
 	g_LastSignaledValue = 0;

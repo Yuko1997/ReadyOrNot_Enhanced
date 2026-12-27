@@ -6,9 +6,11 @@
 
 DXGI_SWAP_CHAIN_DESC Engine::sd = {};
 Engine::tPresent Engine::oPresent = nullptr;
+Engine::tPresent1 Engine::oPresent1 = nullptr;
 bool Engine::bD3D12 = false;
 float Engine::UIScale = 1.0f;
 LPVOID Engine::PresentAddr = nullptr;
+LPVOID Engine::Present1Addr = nullptr;
 IDXGISwapChain* Engine::pSwapChain = nullptr;
 ID3D11Device* Engine::pDevice = nullptr;
 ID3D11DeviceContext* Engine::pContext = nullptr;
@@ -161,115 +163,219 @@ bool Engine::HookResizeBuffers()
 	return EnableStatus == MH_OK || EnableStatus == MH_ERROR_ENABLED;
 }
 
+namespace
+{
+	LPVOID ResolveJumpChain(LPVOID Addr, int MaxHops = 6)
+	{
+		uint8_t* Cur = static_cast<uint8_t*>(Addr);
+		for (int Hop = 0; Hop < MaxHops && Cur; ++Hop)
+		{
+			if (IsBadReadPtr(Cur, 14))
+				break;
+
+			uint8_t* Next = nullptr;
+			if (Cur[0] == 0xE9)
+			{
+				const int32_t Rel = *reinterpret_cast<const int32_t*>(Cur + 1);
+				Next = Cur + 5 + Rel;
+			}
+			else if (Cur[0] == 0xFF && Cur[1] == 0x25)
+			{
+				const int32_t Disp = *reinterpret_cast<const int32_t*>(Cur + 2);
+				uint8_t* PtrAddr = Cur + 6 + Disp;
+				if (!IsBadReadPtr(PtrAddr, sizeof(void*)))
+					Next = *reinterpret_cast<uint8_t* const*>(PtrAddr);
+			}
+			else if (Cur[0] == 0x48 && Cur[1] == 0xB8 && Cur[10] == 0xFF && Cur[11] == 0xE0)
+			{
+				Next = *reinterpret_cast<uint8_t* const*>(Cur + 2);
+			}
+			else
+			{
+				break;
+			}
+
+			if (!Next || Next == Cur || IsBadReadPtr(Next, 5))
+				break;
+
+			DX12::Log("[Init] ResolveJumpChain hop=%d %p -> %p", Hop, (void*)Cur, (void*)Next);
+			Cur = Next;
+		}
+		return Cur;
+	}
+}
+
 bool HookPresentLocal()
 {
-	WNDCLASSA wc = { 0 };
-	wc.lpfnWndProc = DefWindowProcA;
-	wc.hInstance = GetModuleHandleA(nullptr);
-	wc.lpszClassName = "DummyWindowClass";
-	RegisterClassA(&wc);
-
-	ZeroMemory(&Engine::sd, sizeof(DXGI_SWAP_CHAIN_DESC));
-	Engine::sd.BufferCount = 1;
-	Engine::sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-	Engine::sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	Engine::sd.OutputWindow = CreateWindowA("DummyWindowClass", "Dummy Window", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, nullptr, nullptr, nullptr, nullptr);
-	Engine::sd.SampleDesc.Count = 1;
-	Engine::sd.SampleDesc.Quality = 0;
-	Engine::sd.Windowed = TRUE;
-	Engine::sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-	Engine::sd.BufferDesc.Width = 1;
-	Engine::sd.BufferDesc.Height = 1;
-	Engine::sd.BufferDesc.RefreshRate.Numerator = 60;
-	Engine::sd.BufferDesc.RefreshRate.Denominator = 1;
-
-	if (!Engine::sd.OutputWindow)
-	{
-		printf("[ERROR] Failed to create dummy window...\n");
-		return false;
-	}
-
-	D3D_FEATURE_LEVEL FeatureLevel;
-	D3D_FEATURE_LEVEL FeatureLevelsRequested = D3D_FEATURE_LEVEL_11_0;
+	LPVOID presentAddr = nullptr;
+	LPVOID present1Addr = nullptr;
 
 	if (Engine::pSwapChain)
 	{
 		void** vTable = *reinterpret_cast<void***>(Engine::pSwapChain);
-
-		if (!vTable)
+		if (!vTable || !vTable[8])
 		{
 			printf("[ERROR] Failed to get SwapChain vTable...\n");
-			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
-			UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
+			DX12::Log("[Init] HookPresentLocal: existing pSwapChain vTable invalid");
 			return false;
 		}
 
-		Engine::PresentAddr = (LPVOID)vTable[8];
-		Engine::oPresent = (Engine::tPresent)vTable[8]; // store original
-
-		MH_CreateHook(Engine::PresentAddr, (LPVOID)&Engine::hkPresent, reinterpret_cast<LPVOID*>(&Engine::oPresent));
-		MH_EnableHook(Engine::PresentAddr);
-
-		if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
-		UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
+		presentAddr = (LPVOID)vTable[8];
+		IDXGISwapChain1* sc1 = nullptr;
+		if (SUCCEEDED(Engine::pSwapChain->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&sc1))) && sc1)
+		{
+			void** vTable1 = *reinterpret_cast<void***>(sc1);
+			if (vTable1 && vTable1[22])
+				present1Addr = (LPVOID)vTable1[22];
+			sc1->Release();
+		}
+		DX12::Log("[Init] HookPresentLocal: got PresentAddr=%p Present1Addr=%p from existing pSwapChain", presentAddr, present1Addr);
 
 		Engine::pSwapChain->Release(); Engine::pSwapChain = nullptr;
 		if (Engine::pContext) { Engine::pContext->Release(); Engine::pContext = nullptr; }
 		if (Engine::pDevice) { Engine::pDevice->Release(); Engine::pDevice = nullptr; }
-
-		return true;
+		DX12::Log("[Init] HookPresentLocal: existing swapchain resources released");
 	}
 	else
 	{
+		WNDCLASSA wc = { 0 };
+		wc.lpfnWndProc = DefWindowProcA;
+		wc.hInstance = GetModuleHandleA(nullptr);
+		wc.lpszClassName = "DummyWindowClass";
+		RegisterClassA(&wc);
+
+		HWND dummyHwnd = CreateWindowA("DummyWindowClass", "Dummy Window", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
+		if (!dummyHwnd)
+		{
+			printf("[ERROR] Failed to create dummy window...\n");
+			DX12::Log("[Init] HookPresentLocal: failed to create dummy window (err=%lu)", GetLastError());
+			UnregisterClassA("DummyWindowClass", wc.hInstance);
+			return false;
+		}
+
+		DXGI_SWAP_CHAIN_DESC dummySd = {};
+		dummySd.BufferCount = 1;
+		dummySd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		dummySd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		dummySd.OutputWindow = dummyHwnd;
+		dummySd.SampleDesc.Count = 1;
+		dummySd.SampleDesc.Quality = 0;
+		dummySd.Windowed = TRUE;
+		dummySd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+		dummySd.BufferDesc.Width = 1;
+		dummySd.BufferDesc.Height = 1;
+		dummySd.BufferDesc.RefreshRate.Numerator = 60;
+		dummySd.BufferDesc.RefreshRate.Denominator = 1;
+
+		D3D_FEATURE_LEVEL FeatureLevel;
+		D3D_FEATURE_LEVEL FeatureLevelsRequested = D3D_FEATURE_LEVEL_11_0;
 		IDXGISwapChain* dummySwapChain = nullptr;
 		ID3D11Device* dummyDevice = nullptr;
 		ID3D11DeviceContext* dummyContext = nullptr;
 
-		if (SUCCEEDED(D3D11CreateDeviceAndSwapChain(
+		DX12::Log("[Init] HookPresentLocal: creating dummy swapchain");
+		const HRESULT hr = D3D11CreateDeviceAndSwapChain(
 			nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
 			&FeatureLevelsRequested, 1, D3D11_SDK_VERSION,
-			&Engine::sd, &dummySwapChain, &dummyDevice, &FeatureLevel, &dummyContext)))
+			&dummySd, &dummySwapChain, &dummyDevice, &FeatureLevel, &dummyContext);
+
+		if (SUCCEEDED(hr) && dummySwapChain)
 		{
-			void** vTable = dummySwapChain ? *reinterpret_cast<void***>(dummySwapChain) : nullptr;
-			if (!vTable || !vTable[8])
+			void** vTable = *reinterpret_cast<void***>(dummySwapChain);
+			if (vTable && vTable[8])
+			{
+				presentAddr = (LPVOID)vTable[8];
+				IDXGISwapChain1* sc1 = nullptr;
+				if (SUCCEEDED(dummySwapChain->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&sc1))) && sc1)
+				{
+					void** vTable1 = *reinterpret_cast<void***>(sc1);
+					if (vTable1 && vTable1[22])
+						present1Addr = (LPVOID)vTable1[22];
+					sc1->Release();
+				}
+				DX12::Log("[Init] HookPresentLocal: got PresentAddr=%p Present1Addr=%p from dummy swapchain", presentAddr, present1Addr);
+			}
+			else
 			{
 				printf("[ERROR] Failed to get SwapChain vTable...\n");
-				if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
-				UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
-				if (dummySwapChain) dummySwapChain->Release();
-				if (dummyContext) dummyContext->Release();
-				if (dummyDevice) dummyDevice->Release();
-				return false;
+				DX12::Log("[Init] HookPresentLocal: dummy swapchain vTable invalid");
 			}
-
-			Engine::PresentAddr = (LPVOID)vTable[8];
-			Engine::oPresent = (Engine::tPresent)vTable[8]; // store original
-
-			MH_CreateHook(Engine::PresentAddr, (LPVOID)&Engine::hkPresent, reinterpret_cast<LPVOID*>(&Engine::oPresent));
-			MH_EnableHook(Engine::PresentAddr);
-
-			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
-			UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
-
-			dummySwapChain->Release();
-			if (dummyContext) dummyContext->Release();
-			if (dummyDevice) dummyDevice->Release();
-
-			return true;
 		}
 		else
 		{
 			printf("[ERROR] D3D11CreateDeviceAndSwapChain failed...\n");
-			if (Engine::sd.OutputWindow) { DestroyWindow(Engine::sd.OutputWindow); Engine::sd.OutputWindow = nullptr; }
-			UnregisterClassA("DummyWindowClass", GetModuleHandleA(nullptr));
+			DX12::Log("[Init] HookPresentLocal: D3D11CreateDeviceAndSwapChain failed (hr=0x%08lX)", hr);
+		}
 
-			if (dummySwapChain) dummySwapChain->Release();
-			if (dummyContext) dummyContext->Release();
-			if (dummyDevice) dummyDevice->Release();
+		// Always release dummy COM objects and window BEFORE enabling the Present hook,
+		// otherwise the game render thread can race into hkPresent during teardown.
+		if (dummySwapChain) dummySwapChain->Release();
+		if (dummyContext) dummyContext->Release();
+		if (dummyDevice) dummyDevice->Release();
+		DestroyWindow(dummyHwnd);
+		UnregisterClassA("DummyWindowClass", wc.hInstance);
+		DX12::Log("[Init] HookPresentLocal: dummy released");
 
+		if (!presentAddr)
 			return false;
+	}
+
+	LPVOID resolvedPresent = ResolveJumpChain(presentAddr);
+	if (resolvedPresent != presentAddr)
+		DX12::Log("[Init] HookPresentLocal: PresentAddr %p -> resolved %p", presentAddr, resolvedPresent);
+
+	Engine::PresentAddr = resolvedPresent;
+	Engine::oPresent = (Engine::tPresent)resolvedPresent;
+
+	MH_STATUS createStatus = MH_CreateHook(Engine::PresentAddr, (LPVOID)&Engine::hkPresent, reinterpret_cast<LPVOID*>(&Engine::oPresent));
+	if (createStatus != MH_OK && createStatus != MH_ERROR_ALREADY_CREATED && resolvedPresent != presentAddr)
+	{
+		DX12::Log("[Init] HookPresentLocal: resolved Present MH_CreateHook=%d, falling back to %p", (int)createStatus, presentAddr);
+		Engine::PresentAddr = presentAddr;
+		Engine::oPresent = (Engine::tPresent)presentAddr;
+		createStatus = MH_CreateHook(Engine::PresentAddr, (LPVOID)&Engine::hkPresent, reinterpret_cast<LPVOID*>(&Engine::oPresent));
+	}
+	if (createStatus != MH_OK && createStatus != MH_ERROR_ALREADY_CREATED)
+	{
+		DX12::Log("[Init] HookPresentLocal: Present MH_CreateHook=%d", (int)createStatus);
+		return false;
+	}
+
+	bool bPresent1Created = false;
+	if (present1Addr && present1Addr != presentAddr)
+	{
+		LPVOID resolvedPresent1 = ResolveJumpChain(present1Addr);
+		if (resolvedPresent1 != present1Addr)
+			DX12::Log("[Init] HookPresentLocal: Present1Addr %p -> resolved %p", present1Addr, resolvedPresent1);
+
+		if (resolvedPresent1 && resolvedPresent1 != Engine::PresentAddr)
+		{
+			Engine::Present1Addr = resolvedPresent1;
+			Engine::oPresent1 = (Engine::tPresent1)resolvedPresent1;
+			MH_STATUS create1 = MH_CreateHook(Engine::Present1Addr, (LPVOID)&Engine::hkPresent1, reinterpret_cast<LPVOID*>(&Engine::oPresent1));
+			if (create1 != MH_OK && create1 != MH_ERROR_ALREADY_CREATED && resolvedPresent1 != present1Addr && present1Addr != Engine::PresentAddr)
+			{
+				DX12::Log("[Init] HookPresentLocal: resolved Present1 MH_CreateHook=%d, falling back to %p", (int)create1, present1Addr);
+				Engine::Present1Addr = present1Addr;
+				Engine::oPresent1 = (Engine::tPresent1)present1Addr;
+				create1 = MH_CreateHook(Engine::Present1Addr, (LPVOID)&Engine::hkPresent1, reinterpret_cast<LPVOID*>(&Engine::oPresent1));
+			}
+			DX12::Log("[Init] HookPresentLocal: Present1=%p create=%d", Engine::Present1Addr, (int)create1);
+			if (create1 == MH_OK || create1 == MH_ERROR_ALREADY_CREATED)
+				bPresent1Created = true;
 		}
 	}
 
-	return false;
+	const MH_STATUS enableStatus = MH_EnableHook(Engine::PresentAddr);
+	DX12::Log("[Init] HookPresentLocal: MH_CreateHook=%d MH_EnableHook=%d", (int)createStatus, (int)enableStatus);
+	if (enableStatus != MH_OK && enableStatus != MH_ERROR_ENABLED)
+		return false;
+
+	if (bPresent1Created)
+	{
+		const MH_STATUS enable1 = MH_EnableHook(Engine::Present1Addr);
+		DX12::Log("[Init] HookPresentLocal: Present1=%p enable=%d", Engine::Present1Addr, (int)enable1);
+	}
+
+	return true;
 }

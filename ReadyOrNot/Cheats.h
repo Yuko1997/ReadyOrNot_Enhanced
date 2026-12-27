@@ -8,6 +8,8 @@ inline std::atomic<int32> g_ReceiveDrawHUDNameIdx{ 0 };
 inline std::atomic<bool> g_HasPendingGameThreadActions{ false };
 inline std::atomic<bool> g_HasPendingEvidence{ false };
 inline std::atomic<bool> g_HasPendingArrests{ false };
+inline std::atomic<int32> g_LastSilentAimClientSeed{ 0 };
+inline std::atomic<bool> g_HasSilentAimClientSeed{ false };
 
 struct BulletTracer {
 	std::vector<FVector> Points;
@@ -123,7 +125,11 @@ struct CVarsstruct
 	bool ForceOfficialScore = false;
 	bool LobbyWeapons = false;
 	bool NonLethalBullets = false;
+	bool KindGun = false;
+	bool CustomPlayerName = false;
 } inline CVars;
+
+inline constexpr float kKindGunHealthBuffer = 2000.0f;
 
 #include "Utils/Localization.h"
 
@@ -154,6 +160,7 @@ struct TextVarsstruct
 	std::string AimbotBone = BoneList.HeadBone;
 	std::string DebugFunctionNameMustInclude = "";
 	std::string DebugFunctionObjectMustInclude = "";
+	std::string CustomPlayerName = "";
 } inline TextVars;
 
 struct Cheats
@@ -178,8 +185,14 @@ struct Cheats
 	static void UpdateOfficialScore();
 	static void UpdateLobbyWeapons();
 	static void UpdateNonLethalBullets();
+	static void UpdateCustomPlayerName();
+	static void ApplyCustomPlayerNameNow();
+	static void RestoreOriginalPlayerName();
+	static std::string GetCachedPlayerName();
+	static void SyncCustomPlayerNameBuffer();
+	static bool CopyCustomPlayerNameUtf8(char* OutBuf, size_t BufSize);
 	static void SetPlayerSpeed();
-	static void SilentAim(void* Params, bool bIsServerOnFire = false);
+	static void SilentAim(void* Params, bool bIsServerOnFire = false, ABaseMagazineWeapon* Weapon = nullptr);
 	static void AddMag();
 	static void ArrestAll(ETeam Team); // Arrest all of a specific team
 	static void KillAll(ETeam Team);   // Kill all of a specific team

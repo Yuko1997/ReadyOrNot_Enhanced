@@ -8,9 +8,18 @@ tProcessEvent oProcessEvent = nullptr;
 using tIsInLobbyFiringRange = bool(*)(AActor*);
 tIsInLobbyFiringRange oIsInLobbyFiringRange = nullptr;
 
+using tGetPersonaName = const char*(__fastcall*)(void* Self);
+tGetPersonaName oGetPersonaName = nullptr;
+
+using tGetFriendPersonaName = const char*(__fastcall*)(void* Self, uint64_t SteamIdFriend);
+tGetFriendPersonaName oGetFriendPersonaName = nullptr;
+
+static uint64_t g_LocalSteamId = 0;
+
 extern std::atomic<bool> Cleaning;
 extern std::atomic<int> g_ProcessEventCount;
 std::atomic<int> g_LobbyFiringRangeHookCount = 0;
+std::atomic<int> g_SteamNameHookCount = 0;
 
 namespace
 {
@@ -247,11 +256,137 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 			}
 		}
 
-		if (CVars.NonLethalBullets && Function->Name.ComparisonIndex != 0 && Params)
+		if (CVars.SilentAim && g_HasSilentAimClientSeed.load(std::memory_order_acquire) &&
+			Function->Name.ComparisonIndex != 0 && Params &&
+			!(GVars.PlayerController && GVars.PlayerController->HasAuthority()) &&
+			Object->IsA(ABaseMagazineWeapon::StaticClass()) &&
+			static_cast<const ABaseMagazineWeapon*>(Object)->Owner == GVars.ReadyOrNotChar)
 		{
+			if (Function->GetName() == "Server_HitscanHit")
+			{
+				auto* HitParams = static_cast<Params::BaseMagazineWeapon_Server_HitscanHit*>(Params);
+				if (HitParams->Seed == g_LastSilentAimClientSeed.load(std::memory_order_acquire))
+				{
+					bInsideHook = false;
+					return;
+				}
+			}
+		}
+
+		if ((CVars.NonLethalBullets || CVars.KindGun) && Function->Name.ComparisonIndex != 0 && Params)
+		{
+			const bool bKindGun = CVars.KindGun;
+			const bool bHasAuthority = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
 			const std::string FuncName = Function->GetName();
 
-			if (FuncName == "Server_ApplyPointDamage")
+			if (!bHasAuthority && FuncName == "Server_HitscanHit" &&
+				Object->IsA(ABaseMagazineWeapon::StaticClass()) &&
+				GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+			{
+				const auto* Weapon = static_cast<const ABaseMagazineWeapon*>(Object);
+				if (Weapon->Owner == GVars.ReadyOrNotChar)
+				{
+					auto* P = static_cast<Params::BaseMagazineWeapon_Server_HitscanHit*>(Params);
+					AActor* HitActor = P->HitResult.HitObjectHandle.Actor.Get();
+					if (!HitActor)
+					{
+						if (UPrimitiveComponent* Comp = P->HitResult.Component.Get())
+							HitActor = Comp->GetOwner();
+					}
+
+					if (HitActor && Utils::IsValidActor(HitActor) &&
+						HitActor != GVars.ReadyOrNotChar &&
+						HitActor->IsA(AReadyOrNotCharacter::StaticClass()))
+					{
+						auto* Target = static_cast<AReadyOrNotCharacter*>(HitActor);
+						FHitResult SafeHit = P->HitResult;
+						SafeHit.BoneName = UKismetStringLibrary::Conv_StringToName(L"spine_2");
+
+						FVector HitDir(
+							SafeHit.ImpactPoint.X - P->TraceBegin.X,
+							SafeHit.ImpactPoint.Y - P->TraceBegin.Y,
+							SafeHit.ImpactPoint.Z - P->TraceBegin.Z);
+						const double LenSq = HitDir.X * HitDir.X + HitDir.Y * HitDir.Y + HitDir.Z * HitDir.Z;
+						if (LenSq > 1e-6)
+						{
+							const double InvLen = 1.0 / std::sqrt(LenSq);
+							HitDir.X *= InvLen;
+							HitDir.Y *= InvLen;
+							HitDir.Z *= InvLen;
+						}
+						else
+						{
+							HitDir = FVector(1.0, 0.0, 0.0);
+						}
+
+						if (bKindGun)
+						{
+							const bool bAlreadyHandled =
+								Target->IsDeadOrUnconscious() ||
+								Target->IsIncapacitated() ||
+								Target->IsArrestedOrSurrendered() ||
+								Target->IsSurrendered();
+							if (!bAlreadyHandled)
+							{
+								const float CurHp = Target->GetCurrentHealth();
+								GVars.ReadyOrNotChar->Server_ApplyPointDamage(
+									Target, 1.0f, HitDir, SafeHit,
+									GVars.PlayerController,
+									const_cast<ABaseMagazineWeapon*>(Weapon),
+									UBeanbagDamageType::StaticClass());
+								DX12::Log("[KindGun][Client] Hitscan->Beanbag target=%p hp=%.1f", (void*)Target, CurHp);
+							}
+							bInsideHook = false;
+							return;
+						}
+						else
+						{
+							if (Target->IsDeadOrUnconscious() || Target->IsIncapacitated())
+							{
+								bInsideHook = false;
+								return;
+							}
+
+							const float CurHp = Target->GetCurrentHealth();
+							float MaxHp = 0.0f;
+							float IncapMult = 0.0f;
+							if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+							{
+								MaxHp = Target->CharacterHealth->MaxResource;
+								IncapMult = Target->CharacterHealth->IncapacitationHealthMultiplier;
+							}
+							const float Threshold = (IncapMult > 1.0f && MaxHp > 0.0f) ? (MaxHp / IncapMult) : 15.0f;
+							const float SafeIncapHp = (Threshold > 6.0f) ? (Threshold * 0.5f) : 2.0f;
+							if (CurHp <= SafeIncapHp + 1.0f)
+							{
+								bInsideHook = false;
+								return;
+							}
+
+							const float EstDmg = (Weapon->Damage > 1.0f) ? Weapon->Damage : 30.0f;
+							const float MaxSafeDmg = CurHp - SafeIncapHp;
+							const float SafeDmg = (MaxSafeDmg < EstDmg) ? MaxSafeDmg : EstDmg;
+							if (SafeDmg < 0.5f)
+							{
+								bInsideHook = false;
+								return;
+							}
+
+							TSubclassOf<UDamageType> DmgType = Weapon->DamageType ? Weapon->DamageType : Weapon->DefaultDamageType;
+							GVars.ReadyOrNotChar->Server_ApplyPointDamage(
+								Target, SafeDmg, HitDir, SafeHit,
+								GVars.PlayerController,
+								const_cast<ABaseMagazineWeapon*>(Weapon),
+								DmgType);
+							DX12::Log("[NonLethal][Client] Hitscan->Clamped target=%p hp=%.1f thresh=%.1f dmg=%.1f",
+								(void*)Target, CurHp, Threshold, SafeDmg);
+							bInsideHook = false;
+							return;
+						}
+					}
+				}
+			}
+			else if (FuncName == "Server_ApplyPointDamage")
 			{
 				auto* P = static_cast<Params::ReadyOrNotCharacter_Server_ApplyPointDamage*>(Params);
 				if ((Object == GVars.ReadyOrNotChar || P->EventInstigator == GVars.PlayerController) &&
@@ -260,34 +395,122 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 					P->DamagedActor->IsA(AReadyOrNotCharacter::StaticClass()))
 				{
 					auto* Target = static_cast<AReadyOrNotCharacter*>(P->DamagedActor);
-					if (Target->IsIncapacitated() || Target->IsDeadOrUnconscious())
+					if (!bHasAuthority)
 					{
-						P->BaseDamage = 0.0f;
-						if (Target->IsIncapacitated())
-							Target->bGodMode = true;
+						P->HitInfo.BoneName = UKismetStringLibrary::Conv_StringToName(L"spine_2");
+						if (bKindGun)
+						{
+							if (Target->IsDeadOrUnconscious() || Target->IsIncapacitated() ||
+								Target->IsArrestedOrSurrendered() || Target->IsSurrendered())
+							{
+								P->BaseDamage = 0.0f;
+								bInsideHook = false;
+								return;
+							}
+							P->BaseDamage = 1.0f;
+							P->DamageTypeClass = UBeanbagDamageType::StaticClass();
+						}
+						else
+						{
+							if (Target->IsDeadOrUnconscious() || Target->IsIncapacitated())
+							{
+								P->BaseDamage = 0.0f;
+								bInsideHook = false;
+								return;
+							}
+							const float CurHp = Target->GetCurrentHealth();
+							float MaxHp = 0.0f;
+							float IncapMult = 0.0f;
+							if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+							{
+								MaxHp = Target->CharacterHealth->MaxResource;
+								IncapMult = Target->CharacterHealth->IncapacitationHealthMultiplier;
+							}
+							const float Threshold = (IncapMult > 1.0f && MaxHp > 0.0f) ? (MaxHp / IncapMult) : 15.0f;
+							const float SafeIncapHp = (Threshold > 6.0f) ? (Threshold * 0.5f) : 2.0f;
+							if (CurHp <= SafeIncapHp + 1.0f)
+							{
+								P->BaseDamage = 0.0f;
+								bInsideHook = false;
+								return;
+							}
+							if (CurHp - P->BaseDamage < SafeIncapHp)
+								P->BaseDamage = CurHp - SafeIncapHp;
+						}
+					}
+					else if (bKindGun)
+					{
+						const bool bAlreadySurrendered = Target->IsArrestedOrSurrendered() || Target->IsSurrendered();
+						if (Target->IsIncapacitated() || Target->IsDeadOrUnconscious() || bAlreadySurrendered)
+						{
+							P->BaseDamage = 0.0f;
+							if (Target->IsIncapacitated() || bAlreadySurrendered)
+								Target->bGodMode = true;
+						}
+						else
+						{
+							float OrigMax = 0.0f;
+							float LogicalHp = Target->GetCurrentHealth();
+							float IncapMult = 0.0f;
+							float SurrenderThreshold = 1.0f;
+							if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+							{
+								auto* Health = Target->CharacterHealth;
+								const bool bHasBuffer = (Health->MaxResource >= kKindGunHealthBuffer * 0.5f);
+								OrigMax = bHasBuffer ? (Health->MaxResource - kKindGunHealthBuffer) : Health->MaxResource;
+								LogicalHp = bHasBuffer ? (Health->Resource - kKindGunHealthBuffer) : Health->Resource;
+								IncapMult = Health->IncapacitationHealthMultiplier;
+								SurrenderThreshold = (IncapMult > 1.0f && OrigMax > 0.0f) ? (OrigMax / IncapMult) : 1.0f;
+							}
+
+							if (LogicalHp - P->BaseDamage <= SurrenderThreshold)
+							{
+								P->BaseDamage = 0.0f;
+								if (Target->IsA(ACyberneticCharacter::StaticClass()))
+								{
+									auto* CyberChar = static_cast<ACyberneticCharacter*>(Target);
+									if (!CyberChar->IsArrestedOrSurrendered() && !CyberChar->IsSurrendered())
+									{
+										CyberChar->Surrender();
+										DX12::Log("[KindGun] Surrender via Server_ApplyPointDamage target=%p dmg=%.2f logicalHp=%.2f threshold=%.2f origMax=%.2f incapMult=%.2f",
+											(void*)CyberChar, P->BaseDamage, LogicalHp, SurrenderThreshold, OrigMax, IncapMult);
+									}
+								}
+								Target->bGodMode = true;
+							}
+						}
 					}
 					else
 					{
-						if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+						if (Target->IsIncapacitated() || Target->IsDeadOrUnconscious())
 						{
-							Target->CharacterHealth->bEnableIncapacitation = 1;
-						}
-
-						const float CurHealth = Target->GetCurrentHealth();
-						if (CurHealth - P->BaseDamage <= 1.0f)
-						{
-							if (CurHealth > 2.0f)
-							{
-								P->BaseDamage = CurHealth - 1.0f;
-							}
-							else
-							{
-								P->BaseDamage = 0.0f;
-								if (GVars.PlayerController && GVars.PlayerController->HasAuthority())
-									Target->Incapacitate();
-								else
-									Target->Server_Incapacitate();
+							P->BaseDamage = 0.0f;
+							if (Target->IsIncapacitated())
 								Target->bGodMode = true;
+						}
+						else
+						{
+							if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+							{
+								Target->CharacterHealth->bEnableIncapacitation = 1;
+							}
+
+							const float CurHealth = Target->GetCurrentHealth();
+							if (CurHealth - P->BaseDamage <= 1.0f)
+							{
+								if (CurHealth > 2.0f)
+								{
+									P->BaseDamage = CurHealth - 1.0f;
+								}
+								else
+								{
+									P->BaseDamage = 0.0f;
+									if (GVars.PlayerController && GVars.PlayerController->HasAuthority())
+										Target->Incapacitate();
+									else
+										Target->Server_Incapacitate();
+									Target->bGodMode = true;
+								}
 							}
 						}
 					}
@@ -301,13 +524,51 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 					if (P->InstigatorCharacter == GVars.ReadyOrNotChar)
 					{
 						auto* Target = const_cast<AReadyOrNotCharacter*>(static_cast<const AReadyOrNotCharacter*>(Object));
-						if (Target->IsIncapacitated())
+						if (bKindGun)
 						{
-							Target->bGodMode = true;
+							if (Target->IsDeadOrUnconscious())
+							{
+								// Already dead/unconscious; do nothing.
+							}
+							else if (Target->IsIncapacitated() || Target->IsArrestedOrSurrendered() || Target->IsSurrendered())
+							{
+								Target->bGodMode = true;
+							}
+							else if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+							{
+								auto* Health = Target->CharacterHealth;
+								const bool bHasBuffer = (Health->MaxResource >= kKindGunHealthBuffer * 0.5f);
+								const float OrigMax = bHasBuffer ? (Health->MaxResource - kKindGunHealthBuffer) : Health->MaxResource;
+								const float LogicalHp = bHasBuffer ? (Health->Resource - kKindGunHealthBuffer) : Health->Resource;
+								const float IncapMult = Health->IncapacitationHealthMultiplier;
+								const float SurrenderThreshold = (IncapMult > 1.0f && OrigMax > 0.0f) ? (OrigMax / IncapMult) : 1.0f;
+
+								if (LogicalHp <= SurrenderThreshold)
+								{
+									if (Target->IsA(ACyberneticCharacter::StaticClass()))
+									{
+										auto* CyberChar = static_cast<ACyberneticCharacter*>(Target);
+										if (!CyberChar->IsArrestedOrSurrendered() && !CyberChar->IsSurrendered())
+										{
+											CyberChar->Surrender();
+											DX12::Log("[KindGun] Surrender via Multicast_TakeDamage target=%p dmg=%.2f logicalHp=%.2f threshold=%.2f origMax=%.2f incapMult=%.2f",
+												(void*)CyberChar, P->Damage, LogicalHp, SurrenderThreshold, OrigMax, IncapMult);
+										}
+									}
+									Target->bGodMode = true;
+								}
+							}
 						}
-						else if (!Target->IsDeadOrUnconscious() && Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+						else
 						{
-							Target->CharacterHealth->bEnableIncapacitation = 1;
+							if (Target->IsIncapacitated())
+							{
+								Target->bGodMode = true;
+							}
+							else if (!Target->IsDeadOrUnconscious() && Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+							{
+								Target->CharacterHealth->bEnableIncapacitation = 1;
+							}
 						}
 					}
 				}
@@ -349,7 +610,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 										P->Direction = UKismetMathLibrary::Conv_VectorToRotator(ReticleDir);
 									}
 								}
-								if (CVars.SilentAim) Cheats::SilentAim(P, true);
+								if (CVars.SilentAim) Cheats::SilentAim(P, true, const_cast<ABaseMagazineWeapon*>(Weapon));
 							}
 						}
 						else if (FuncName == "OnFire") {
@@ -484,5 +745,97 @@ bool Hooks::HookLobbyFiringRange()
 	const bool bEnabled = bCreated && (MH_EnableHook(Target) == MH_OK);
 	DX12::Log("[Init] HookLobbyFiringRange target=%p (rva=0x%llX) ok=%d", Target, Rva, (int)bEnabled);
 	return bEnabled;
+}
+
+const char* __fastcall hkGetPersonaName(void* Self)
+{
+	ProcessEventScope Scope(g_SteamNameHookCount);
+	if (CVars.CustomPlayerName && !Cleaning.load())
+	{
+		static thread_local char TlsBuf[128];
+		if (Cheats::CopyCustomPlayerNameUtf8(TlsBuf, sizeof(TlsBuf)))
+			return TlsBuf;
+	}
+	return oGetPersonaName ? oGetPersonaName(Self) : "";
+}
+
+const char* __fastcall hkGetFriendPersonaName(void* Self, uint64_t SteamIdFriend)
+{
+	ProcessEventScope Scope(g_SteamNameHookCount);
+	if (CVars.CustomPlayerName && !Cleaning.load() && g_LocalSteamId != 0 && SteamIdFriend == g_LocalSteamId)
+	{
+		static thread_local char TlsBuf[128];
+		if (Cheats::CopyCustomPlayerNameUtf8(TlsBuf, sizeof(TlsBuf)))
+			return TlsBuf;
+	}
+	return oGetFriendPersonaName ? oGetFriendPersonaName(Self, SteamIdFriend) : "";
+}
+
+bool Hooks::HookSteamPersonaName()
+{
+	HMODULE hSteam = GetModuleHandleA("steam_api64.dll");
+	if (!hSteam)
+	{
+		DX12::Log("[Init] HookSteamPersonaName: steam_api64.dll not loaded");
+		return false;
+	}
+
+	using tGetFriends = void*(__cdecl*)();
+	using tGetUser = void*(__cdecl*)();
+	using tGetSteamId = uint64_t(__cdecl*)(void*);
+
+	auto fnSteamFriends = reinterpret_cast<tGetFriends>(GetProcAddress(hSteam, "SteamAPI_SteamFriends_v017"));
+	auto fnSteamUser = reinterpret_cast<tGetUser>(GetProcAddress(hSteam, "SteamAPI_SteamUser_v021"));
+	auto fnGetSteamId = reinterpret_cast<tGetSteamId>(GetProcAddress(hSteam, "SteamAPI_ISteamUser_GetSteamID"));
+
+	if (!fnSteamFriends)
+	{
+		DX12::Log("[Init] HookSteamPersonaName: missing SteamAPI_SteamFriends_v017");
+		return false;
+	}
+
+	void* Friends = fnSteamFriends();
+	if (!Friends || IsBadReadPtr(Friends, sizeof(void*)))
+	{
+		DX12::Log("[Init] HookSteamPersonaName: SteamFriends returned null");
+		return false;
+	}
+
+	void* User = fnSteamUser ? fnSteamUser() : nullptr;
+	g_LocalSteamId = (User && fnGetSteamId) ? fnGetSteamId(User) : 0;
+
+	void** FriendsVTable = *reinterpret_cast<void***>(Friends);
+	if (!FriendsVTable || IsBadReadPtr(FriendsVTable, sizeof(void*) * 8))
+	{
+		DX12::Log("[Init] HookSteamPersonaName: invalid Friends vtable");
+		return false;
+	}
+
+	void* GetPersonaTarget = FriendsVTable[0];
+	void* GetFriendPersonaTarget = FriendsVTable[7];
+
+	MH_STATUS c0 = MH_ERROR_DISABLED, e0 = MH_ERROR_DISABLED;
+	if (GetPersonaTarget)
+	{
+		c0 = MH_CreateHook(GetPersonaTarget, &hkGetPersonaName, reinterpret_cast<void**>(&oGetPersonaName));
+		if (c0 == MH_OK || c0 == MH_ERROR_ALREADY_CREATED)
+			e0 = MH_EnableHook(GetPersonaTarget);
+	}
+
+	MH_STATUS c7 = MH_ERROR_DISABLED, e7 = MH_ERROR_DISABLED;
+	if (GetFriendPersonaTarget && GetFriendPersonaTarget != GetPersonaTarget)
+	{
+		c7 = MH_CreateHook(GetFriendPersonaTarget, &hkGetFriendPersonaName, reinterpret_cast<void**>(&oGetFriendPersonaName));
+		if (c7 == MH_OK || c7 == MH_ERROR_ALREADY_CREATED)
+			e7 = MH_EnableHook(GetFriendPersonaTarget);
+	}
+
+	DX12::Log("[Init] HookSteamPersonaName friends=%p steamId=%llu getPersona=%p(%d/%d) getFriend=%p(%d/%d)",
+		Friends,
+		static_cast<unsigned long long>(g_LocalSteamId),
+		GetPersonaTarget, (int)c0, (int)e0,
+		GetFriendPersonaTarget, (int)c7, (int)e7);
+
+	return (e0 == MH_OK || e0 == MH_ERROR_ENABLED);
 }
 

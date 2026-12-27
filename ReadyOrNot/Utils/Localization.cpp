@@ -84,6 +84,12 @@ namespace Localization
         AddString("SPEED", "Speed", (const char*)u8"移动速度");
         AddString("ENABLE_SPEED", "Enable Speed", (const char*)u8"开启速度修改");
         AddString("FOV", "FOV", (const char*)u8"视野 (FOV)");
+        AddString("CUSTOM_PLAYER_NAME", "Custom In-Game ID", (const char*)u8"自定义游戏中ID");
+        AddString("CUSTOM_PLAYER_NAME_TOOLTIP", "Overrides your in-game display name (PlayerState name). Supports UTF-8/Chinese, persists across map transitions, and restores your original name when disabled.", (const char*)u8"修改你的游戏内显示名称（PlayerState 昵称）。支持中英文，切图自动保持，关闭后自动恢复原 ID。");
+        AddString("CUSTOM_PLAYER_NAME_INPUT", "New ID", (const char*)u8"自定义ID");
+        AddString("APPLY_CUSTOM_NAME", "Apply ID", (const char*)u8"应用ID");
+        AddString("RESTORE_ORIGINAL_NAME", "Restore Original", (const char*)u8"恢复原ID");
+        AddString("CURRENT_INGAME_ID_S", "Current In-Game ID: %s", (const char*)u8"当前游戏中ID: %s");
         AddString("WEAPON", "Weapon", (const char*)u8"武器");
         AddString("INFINITE_AMMO", "Infinite Ammo", (const char*)u8"无限弹药");
         AddString("REMOVE_RECOIL", "Remove Recoil", (const char*)u8"移除后坐力");
@@ -93,6 +99,8 @@ namespace Localization
         AddString("INSTAKILL", "InstaKill", (const char*)u8"秒杀");
         AddString("NON_LETHAL_BULLETS", "Non-Lethal Bullets", (const char*)u8"非致命子弹 (射击改失能)");
         AddString("NON_LETHAL_BULLETS_TOOLTIP", "Prevents lethal weapon hits from killing NPCs; targets enter the incapacitated state instead and follow-up hits deal no damage.", (const char*)u8"防止武器射击直接击杀 NPC，改为进入失能状态，后续命中不再补刀致死。");
+        AddString("KIND_GUN", "Kind Gun (Hit to Surrender)", (const char*)u8"善良之枪 (射击改投降)");
+        AddString("KIND_GUN_TOOLTIP", "Prevents lethal weapon hits from killing NPCs; targets surrender instead and follow-up hits deal no damage.", (const char*)u8"防止武器射击直接击杀 NPC，改为进入投降状态，后续命中不再补刀致死。");
         AddString("INCREASE_FIRERATE", "Increase FireRate", (const char*)u8"增加射速");
         AddString("SHOOT_FROM_RETICLE", "Shoot from Reticle", (const char*)u8"准星处射击");
         AddString("ADD_MAGAZINE", "Add Magazine", (const char*)u8"添加弹匣");
