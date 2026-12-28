@@ -3,13 +3,22 @@
 #include <functional>
 #include <mutex>
 
-inline bool AimbotKeyDown = false;
+inline std::atomic<bool> AimbotKeyDown{ false };
+inline std::atomic<bool> g_OverlayPausedForWorldGrace{ false };
+inline std::atomic<bool> g_CanDrawReticle{ false };
 inline std::atomic<int32> g_ReceiveDrawHUDNameIdx{ 0 };
 inline std::atomic<bool> g_HasPendingGameThreadActions{ false };
 inline std::atomic<bool> g_HasPendingEvidence{ false };
 inline std::atomic<bool> g_HasPendingArrests{ false };
+inline std::atomic<bool> g_HasPendingReports{ false };
 inline std::atomic<int32> g_LastSilentAimClientSeed{ 0 };
 inline std::atomic<bool> g_HasSilentAimClientSeed{ false };
+
+inline float GetMonotonicTimeSeconds()
+{
+	static const uint64_t s_EpochMs = GetTickCount64();
+	return static_cast<float>((GetTickCount64() - s_EpochMs) * 0.001);
+}
 
 struct BulletTracer {
 	std::vector<FVector> Points;
@@ -179,11 +188,14 @@ struct Cheats
 	static void InstaKill();
 	static void RenderESP();
 	static void CaptureESPOnGameThread();
+	static void ClearEspSnapshot();
+	static void SetAimbotSnapLineTarget(bool bHasTarget, const FVector& WorldPos);
 	static void EnsureDrawHUDNameCached();
 	static void EnqueueGameThreadAction(std::function<void()> Action);
 	static void FlushGameThreadActions();
 	static void TickPendingEvidence();
 	static void TickPendingArrests();
+	static void TickPendingReports();
 	static void ClearPendingWorldQueues();
 	static void UpdateOfficialScore();
 	static void UpdateLobbyWeapons();
@@ -204,6 +216,7 @@ struct Cheats
 	static void KillAll(ETeam Team);   // Kill all of a specific team
 	static void DrawReticle();
 	static void GetAllEvidence();
+	static void ReportAllToTOC();
 	static void TriggerBot();
 	static void RenderEnabledOptions();
 	static void ChangeFOV();

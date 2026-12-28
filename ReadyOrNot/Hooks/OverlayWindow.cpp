@@ -32,6 +32,9 @@ namespace
 	std::atomic<bool> g_Running{ false };
 	std::atomic<bool> g_InitDone{ false };
 	std::atomic<bool> g_InitSucceeded{ false };
+	std::atomic<DWORD> g_OverlayThreadId{ 0 };
+	std::atomic<float> g_OverlaySizeW{ 0.0f };
+	std::atomic<float> g_OverlaySizeH{ 0.0f };
 	std::function<void()> g_OnFrame;
 
 	HWND g_OverlayHwnd = nullptr;
@@ -223,6 +226,8 @@ namespace
 
 		g_Width = newW;
 		g_Height = newH;
+		g_OverlaySizeW.store(static_cast<float>(newW), std::memory_order_relaxed);
+		g_OverlaySizeH.store(static_cast<float>(newH), std::memory_order_relaxed);
 		Engine::sd.BufferDesc.Width = newW;
 		Engine::sd.BufferDesc.Height = newH;
 
@@ -447,6 +452,8 @@ namespace
 		Engine::sd.BufferDesc.Width = g_Width;
 		Engine::sd.BufferDesc.Height = g_Height;
 		Engine::sd.OutputWindow = g_OverlayHwnd;
+		g_OverlaySizeW.store(static_cast<float>(g_Width), std::memory_order_relaxed);
+		g_OverlaySizeH.store(static_cast<float>(g_Height), std::memory_order_relaxed);
 
 		if (!Engine::InitImGuiCommon(g_OverlayHwnd, g_GameHwnd))
 		{
@@ -471,6 +478,7 @@ namespace
 
 	void RenderThreadMain(HMODULE hModule)
 	{
+		g_OverlayThreadId.store(GetCurrentThreadId(), std::memory_order_release);
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 		const bool ok = CreateOverlayWindowAndDevice(hModule);
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
@@ -480,6 +488,9 @@ namespace
 		if (!ok)
 		{
 			DestroyOverlayResources();
+			g_OverlaySizeW.store(0.0f, std::memory_order_relaxed);
+			g_OverlaySizeH.store(0.0f, std::memory_order_relaxed);
+			g_OverlayThreadId.store(0, std::memory_order_release);
 			g_Running.store(false, std::memory_order_release);
 			return;
 		}
@@ -528,6 +539,7 @@ namespace
 
 			if (!bAppActive || bMinimized || !bHasRect)
 			{
+			GUI::AbortKeybindCapture();
 				deleteWasDown = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
 				endWasDown = (GetAsyncKeyState(VK_END) & 0x8000) != 0;
 				if (g_OverlayVisible)
@@ -563,7 +575,7 @@ namespace
 			}
 
 			const bool deleteIsDown = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
-			if (deleteIsDown && !deleteWasDown)
+			if (deleteIsDown && !deleteWasDown && !GUI::IsCapturingKeybind())
 			{
 				GUI::ShowMenu = !GUI::ShowMenu;
 				if (!GUI::ShowMenu && MiscSettings.ShouldAutoSave && SettingsLoaded)
@@ -592,6 +604,8 @@ namespace
 			}
 
 			ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(g_Width), static_cast<float>(g_Height));
+			g_OverlaySizeW.store(static_cast<float>(g_Width), std::memory_order_relaxed);
+			g_OverlaySizeH.store(static_cast<float>(g_Height), std::memory_order_relaxed);
 			GVars.ScreenSize = ImGui::GetIO().DisplaySize;
 
 			ImGui_ImplDX11_NewFrame();
@@ -643,6 +657,9 @@ namespace
 		}
 
 		DestroyOverlayResources();
+		g_OverlaySizeW.store(0.0f, std::memory_order_relaxed);
+		g_OverlaySizeH.store(0.0f, std::memory_order_relaxed);
+		g_OverlayThreadId.store(0, std::memory_order_release);
 		g_Running.store(false, std::memory_order_release);
 		DX12::Log("[Overlay] shutdown complete");
 	}
@@ -679,4 +696,16 @@ bool OverlayWindow::IsRunning()
 bool OverlayWindow::HasFailed()
 {
 	return g_InitDone.load(std::memory_order_acquire) && !g_InitSucceeded.load(std::memory_order_acquire);
+}
+
+bool OverlayWindow::IsOverlayThread()
+{
+	const DWORD tid = g_OverlayThreadId.load(std::memory_order_acquire);
+	return tid != 0 && GetCurrentThreadId() == tid;
+}
+
+void OverlayWindow::GetOverlaySize(float& outW, float& outH)
+{
+	outW = g_OverlaySizeW.load(std::memory_order_relaxed);
+	outH = g_OverlaySizeH.load(std::memory_order_relaxed);
 }

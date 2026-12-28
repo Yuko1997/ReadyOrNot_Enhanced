@@ -173,94 +173,33 @@ namespace
 		}
 	}
 
-	void RunFrameCheats(int TraceFrame, bool bTrace, bool bPaused, FrameTiming& Timing)
+	void RunGameThreadCheats(bool bFromDrawHUD, bool bInGracePeriod, FrameTiming& Timing)
 	{
-		if (bPaused)
-			return;
-
-		const int AimbotKeyValue = static_cast<int>(AimbotSettings.AimbotKey);
-		const bool bAimbotKeyValid = AimbotKeyValue > static_cast<int>(ImGuiKey_None) && AimbotKeyValue < static_cast<int>(ImGuiKey_NamedKey_END);
-		AimbotKeyDown = bAimbotKeyValid ? IsHotkeyDown(AimbotSettings.AimbotKey) : true;
-
-		if (CVars.RenderOptions) Cheats::RenderEnabledOptions();
-		if (CVars.ListPlayers) Cheats::ListPlayers();
-
-		if (GVars.World && GVars.World->K2_GetWorldSettings())
-			GVars.World->K2_GetWorldSettings()->TimeDilation = CVars.BulletTime ? 0.3f : 1.0f;
-
-		if (CVars.ESP)
-		{
-			const double EspStart = QpcSeconds();
-			Cheats::RenderESP();
-			Timing.Esp = QpcSeconds() - EspStart;
-			if (bTrace) DX12::Log("[frame %d] esp done", TraceFrame);
-		}
-
-		if (CVars.SilentAim && GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
-		{
-			if (SilentAimSettings.DrawFOV)
-				Utils::DrawFOV(SilentAimSettings.MaxFOV, SilentAimSettings.FOVThickness);
-
-			if (SilentAimSettings.DrawArrow)
-			{
-				AActor* TargetActor = Utils::GetBestTarget(GVars.PlayerController, SilentAimSettings.TargetCivilians, SilentAimSettings.TargetArrested, SilentAimSettings.TargetSurrendered, SilentAimSettings.TargetDead, SilentAimSettings.MaxFOV, SilentAimSettings.RequiresLOS, TextVars.SilentAimBone, SilentAimSettings.TargetAll, SilentAimSettings.ExcludeTargetSuspects);
-
-				if (TargetActor && Utils::IsValidActor(TargetActor))
-				{
-					AReadyOrNotCharacter* TargetChar = reinterpret_cast<AReadyOrNotCharacter*>(TargetActor);
-					if (TargetChar->Mesh)
-					{
-						std::wstring WideString = UtfN::StringToWString(TextVars.SilentAimBone);
-						FName BoneName = UKismetStringLibrary::Conv_StringToName(WideString.c_str());
-						FVector TargetLocation = TargetChar->Mesh->GetBoneTransform(BoneName, ERelativeTransformSpace::RTS_World).Translation;
-
-						Utils::DrawSnapLine(TargetLocation, SilentAimSettings.ArrowThickness);
-					}
-				}
-			}
-		}
-
-		if (CVars.Reticle) Cheats::DrawReticle();
-		if (CVars.Aimbot) Cheats::Aimbot();
-		if (CVars.TriggerBot) Cheats::TriggerBot();
-		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
-		Cheats::ToggleInfAmmo();
-		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
-		Cheats::UpdateNonLethalBullets();
-		Cheats::UpdateCustomPlayerName();
-		Cheats::UpdateCustomArmourSlots();
-		if (CVars.FullScoreOnKill) Cheats::UpdateFullScoreOnKill();
-	}
-
-	void RunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
-	{
-		OutSkipRender = false;
-
-		GVars.AutoSetVariables();
-		if (GVars.World && GVars.World->VTable)
-		{
-			Cheats::EnsureDrawHUDNameCached();
-			if (CVars.ForceOfficialScore)
-				Cheats::UpdateOfficialScore();
-		}
-		Timing.T1 = QpcSeconds();
-
 		static UWorld* LastWorld = nullptr;
 		static bool LastLoading = false;
 		static uint64_t LoadingStartMs = 0;
 		static bool LoadingDiagLogged = false;
 		static UWorld* GraceWorld = nullptr;
-		static int GraceFramesLeft = 0;
+		static uint64_t GraceUntilMs = 0;
 		static bool GraceInitialized = false;
+		static bool s_WasBulletTime = false;
+		static int GameFrame = 0;
+
+		GVars.AutoSetVariables();
+		Timing.T1 = QpcSeconds();
+
+		const uint64_t NowMs = GetTickCount64();
 
 		if (GVars.World != LastWorld)
 		{
 			Cheats::ClearPendingWorldQueues();
-			DX12::Log("[frame %d] world=%p (%s) persistent=%p gamestate=%p", TraceFrame, (void*)GVars.World, GVars.World ? GVars.World->GetName().c_str() : "null", (void*)GVars.Level, (void*)GVars.GameState);
+			g_CanDrawReticle.store(false, std::memory_order_relaxed);
+			s_WasBulletTime = false;
+			DX12::Log("[gt %d] world=%p (%s) persistent=%p gamestate=%p", GameFrame, (void*)GVars.World, GVars.World ? GVars.World->GetName().c_str() : "null", (void*)GVars.Level, (void*)GVars.GameState);
 			LastWorld = GVars.World;
 			if (Utils::bIsLoading.load())
 			{
-				LoadingStartMs = GetTickCount64();
+				LoadingStartMs = NowMs;
 				LoadingDiagLogged = false;
 			}
 		}
@@ -268,13 +207,13 @@ namespace
 		const bool bCurLoading = Utils::bIsLoading.load();
 		if (bCurLoading != LastLoading)
 		{
-			DX12::Log("[frame %d] loading=%d", TraceFrame, (int)bCurLoading);
+			DX12::Log("[gt %d] loading=%d", GameFrame, (int)bCurLoading);
 			LastLoading = bCurLoading;
-			LoadingStartMs = bCurLoading ? GetTickCount64() : 0;
+			LoadingStartMs = bCurLoading ? NowMs : 0;
 			LoadingDiagLogged = false;
 		}
 
-		if (bCurLoading && !LoadingDiagLogged && LoadingStartMs != 0 && (GetTickCount64() - LoadingStartMs) >= 6000)
+		if (bCurLoading && !LoadingDiagLogged && LoadingStartMs != 0 && (NowMs - LoadingStartMs) >= 6000)
 		{
 			LoadingDiagLogged = true;
 			LogLoadingDiag("6s");
@@ -287,67 +226,191 @@ namespace
 		}
 		else if (GVars.World != GraceWorld)
 		{
-			DX12::Log("[frame %d] world changed (%p -> %p), overlay paused for 120 frames", TraceFrame, (void*)GraceWorld, (void*)GVars.World);
+			DX12::Log("[gt %d] world changed (%p -> %p), overlay paused for 1500ms", GameFrame, (void*)GraceWorld, (void*)GVars.World);
 			GraceWorld = GVars.World;
-			GraceFramesLeft = 120;
+			GraceUntilMs = NowMs + 1500;
 		}
 
-		if (!GVars.World || !GVars.Level || GraceFramesLeft > 0)
+		const bool bGraceActive = (GraceUntilMs != 0 && NowMs < GraceUntilMs);
+		if (!GVars.World || !GVars.Level || bGraceActive || bCurLoading)
 		{
-			if (GraceFramesLeft > 0) GraceFramesLeft--;
-			OutSkipRender = true;
+			g_OverlayPausedForWorldGrace.store(!GVars.World || !GVars.Level || bGraceActive, std::memory_order_release);
+			g_CanDrawReticle.store(false, std::memory_order_relaxed);
 			Timing.T2 = Timing.T1;
 			Timing.T3 = Timing.T1;
+			GameFrame++;
 			return;
 		}
+		g_OverlayPausedForWorldGrace.store(false, std::memory_order_release);
+		(void)bFromDrawHUD;
+		(void)bInGracePeriod;
+
+		if (CVars.ForceOfficialScore)
+			Cheats::UpdateOfficialScore();
+
+		if (CVars.BulletTime || s_WasBulletTime)
+		{
+			if (GVars.World && GVars.World->K2_GetWorldSettings())
+				GVars.World->K2_GetWorldSettings()->TimeDilation = CVars.BulletTime ? 0.3f : 1.0f;
+			s_WasBulletTime = CVars.BulletTime;
+		}
+
+		bool bCanDrawReticle = false;
+		if (CVars.Reticle && GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			bCanDrawReticle = true;
+			if (MiscSettings.ReticleWhenThrowing && GVars.ReadyOrNotChar->IsA(APlayerCharacter::StaticClass()))
+			{
+				auto* PlayerChar = static_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
+				ABaseItem* Equipped = PlayerChar->GetEquippedItem();
+				if (!PlayerChar->bQuickThrowing || !Equipped ||
+					(Equipped->ItemType != EItemType::IT_Grenade && Equipped->ItemType != EItemType::IT_GrenadeNonLethal))
+				{
+					bCanDrawReticle = false;
+				}
+			}
+		}
+		g_CanDrawReticle.store(bCanDrawReticle, std::memory_order_relaxed);
+
+		if (CVars.Aimbot)
+			Cheats::Aimbot();
+		else
+			Cheats::SetAimbotSnapLineTarget(false, FVector{});
+
+		if (CVars.ESP || (CVars.SilentAim && SilentAimSettings.DrawArrow) || (CVars.Aimbot && AimbotSettings.DrawArrow))
+		{
+			const double EspStart = QpcSeconds();
+			Cheats::CaptureESPOnGameThread();
+			Timing.Esp = QpcSeconds() - EspStart;
+		}
+
+		if (CVars.TriggerBot) Cheats::TriggerBot();
+		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
+		Cheats::ToggleInfAmmo();
+		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
+		Cheats::UpdateNonLethalBullets();
+		Cheats::UpdateCustomPlayerName();
+		Cheats::UpdateCustomArmourSlots();
+		if (CVars.FullScoreOnKill) Cheats::UpdateFullScoreOnKill();
+
+		Timing.T2 = QpcSeconds();
+		Timing.T3 = Timing.T2;
+		GameFrame++;
+	}
+
+	void TickGameThreadFrameCppCatch(bool bFromDrawHUD, FrameTiming& Timing)
+	{
+		try
+		{
+			RunGameThreadCheats(bFromDrawHUD, false, Timing);
+		}
+		catch (...)
+		{
+			DX12::Log("[gt] C++ exception in game thread frame");
+		}
+	}
+
+	void SafeTickGameThreadFrame(bool bFromDrawHUD, FrameTiming& Timing)
+	{
+		__try
+		{
+			TickGameThreadFrameCppCatch(bFromDrawHUD, Timing);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] game thread frame exception 0x%08X", GetExceptionCode());
+		}
+	}
+
+	void RunOverlayFrame(int TraceFrame, bool bTrace, FrameTiming& Timing)
+	{
+		const bool bCapturingKeybind = GUI::IsCapturingKeybind();
+		const int AimbotKeyValue = static_cast<int>(AimbotSettings.AimbotKey);
+		const bool bAimbotKeyValid = AimbotKeyValue > static_cast<int>(ImGuiKey_None) && AimbotKeyValue < static_cast<int>(ImGuiKey_NamedKey_END);
+		const bool bAimbotKeyHeld = bAimbotKeyValid ? IsHotkeyDown(AimbotSettings.AimbotKey) : true;
+		AimbotKeyDown.store(!bCapturingKeybind && bAimbotKeyHeld, std::memory_order_relaxed);
+
+		static bool TriggerKeyWasDown = false;
+		const bool bTriggerKeyPressed = GUI::TriggerBotKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::TriggerBotKey, TriggerKeyWasDown);
+		if (bTriggerKeyPressed && !bCapturingKeybind)
+			CVars.TriggerBot = !CVars.TriggerBot;
+
+		static bool EspKeyWasDown = false;
+		const bool bEspKeyPressed = GUI::ESPKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::ESPKey, EspKeyWasDown);
+		if (bEspKeyPressed && !bCapturingKeybind)
+			CVars.ESP = !CVars.ESP;
+
+		static bool RefillKeyWasDown = false;
+		const bool bRefillKeyPressed = GUI::RefillLoadoutKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::RefillLoadoutKey, RefillKeyWasDown);
+		if (bRefillKeyPressed && !bCapturingKeybind)
+			Cheats::EnqueueGameThreadAction([]() { Cheats::RefillLoadout(); });
+
+		Timing.T1 = QpcSeconds();
 
 		GUI::RenderMenu();
 		Timing.T2 = QpcSeconds();
 		if (bTrace) DX12::Log("[frame %d] menu done", TraceFrame);
 
-		RunFrameCheats(TraceFrame, bTrace, Utils::bIsLoading, Timing);
+		if (!Utils::bIsLoading.load() && !g_OverlayPausedForWorldGrace.load(std::memory_order_acquire))
+		{
+			if (CVars.RenderOptions) Cheats::RenderEnabledOptions();
+			if (CVars.ListPlayers) Cheats::ListPlayers();
 
-		static bool TriggerKeyWasDown = false;
-		if (GUI::TriggerBotKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::TriggerBotKey, TriggerKeyWasDown))
-			CVars.TriggerBot = !CVars.TriggerBot;
+			if (CVars.ESP || (CVars.SilentAim && SilentAimSettings.DrawArrow) || (CVars.Aimbot && AimbotSettings.DrawArrow))
+			{
+				const double EspStart = QpcSeconds();
+				Cheats::RenderESP();
+				Timing.Esp = QpcSeconds() - EspStart;
+				if (bTrace) DX12::Log("[frame %d] esp done", TraceFrame);
+			}
 
-		static bool EspKeyWasDown = false;
-		if (GUI::ESPKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::ESPKey, EspKeyWasDown))
-			CVars.ESP = !CVars.ESP;
+			if (CVars.SilentAim && SilentAimSettings.DrawFOV)
+				Utils::DrawFOV(SilentAimSettings.MaxFOV, SilentAimSettings.FOVThickness);
 
-		static bool RefillKeyWasDown = false;
-		if (GUI::RefillLoadoutKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::RefillLoadoutKey, RefillKeyWasDown))
-			Cheats::EnqueueGameThreadAction([]() { Cheats::RefillLoadout(); });
+			if (CVars.Aimbot && AimbotSettings.DrawFOV)
+				Utils::DrawFOV(AimbotSettings.MaxFOV, AimbotSettings.FOVThickness);
+
+			if (CVars.Reticle)
+				Cheats::DrawReticle();
+		}
 
 		Timing.T3 = QpcSeconds();
-		if (bTrace) DX12::Log("[frame %d] cheats done", TraceFrame);
+		if (bTrace) DX12::Log("[frame %d] overlay draw done", TraceFrame);
 	}
 
-	void RunFrameLogicCppCatch(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
+	void RunOverlayFrameCppCatch(int TraceFrame, bool bTrace, FrameTiming& Timing)
 	{
 		try
 		{
-			RunFrameLogic(TraceFrame, bTrace, OutSkipRender, Timing);
+			RunOverlayFrame(TraceFrame, bTrace, Timing);
 		}
 		catch (...)
 		{
-			DX12::Log("[frame %d] C++ exception in frame logic", TraceFrame);
-			OutSkipRender = true;
+			DX12::Log("[frame %d] C++ exception in overlay frame", TraceFrame);
 		}
 	}
 
-	void SafeRunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
+	void SafeRunOverlayFrame(int TraceFrame, bool bTrace, FrameTiming& Timing)
 	{
 		__try
 		{
-			RunFrameLogicCppCatch(TraceFrame, bTrace, OutSkipRender, Timing);
+			RunOverlayFrameCppCatch(TraceFrame, bTrace, Timing);
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
-			DX12::Log("[SEH] frame logic exception 0x%08X", GetExceptionCode());
-			OutSkipRender = true;
+			DX12::Log("[SEH] overlay frame exception 0x%08X", GetExceptionCode());
 		}
 	}
+}
+
+void TickGameThreadFrame(bool bFromDrawHUD)
+{
+	if (Cleaning.load())
+		return;
+
+	const double PerfT0 = QpcSeconds();
+	FrameTiming Timing{ PerfT0, PerfT0, PerfT0, 0.0 };
+	SafeTickGameThreadFrame(bFromDrawHUD, Timing);
 }
 
 void TickOverlayFrame()
@@ -364,9 +427,8 @@ void TickOverlayFrame()
 
 	const double PerfT0 = QpcSeconds();
 	FrameTiming Timing{ PerfT0, PerfT0, PerfT0, 0.0 };
-	bool bSkipRender = false;
 
-	SafeRunFrameLogic(TraceFrame, bTrace, bSkipRender, Timing);
+	SafeRunOverlayFrame(TraceFrame, bTrace, Timing);
 
 	const double PerfT1 = Timing.T1;
 	const double PerfT2 = Timing.T2;
@@ -374,7 +436,7 @@ void TickOverlayFrame()
 	const double PerfEsp = Timing.Esp;
 	const double PerfT4 = QpcSeconds();
 
-	if (!bSkipRender)
+	if (!Utils::bIsLoading.load() && !g_OverlayPausedForWorldGrace.load(std::memory_order_acquire))
 	{
 		static double Acc[5] = {};
 		static int PerfFrames = 0;
@@ -388,9 +450,8 @@ void TickOverlayFrame()
 		if (++PerfFrames >= 1800)
 		{
 			const double Scale = 1000.0 / PerfFrames;
-			DX12::Log("[perf] vars=%.2fms menu=%.2fms esp=%.2fms cheats=%.2fms logicTotal=%.2fms actors=%zu",
-				Acc[0] * Scale, Acc[1] * Scale, Acc[2] * Scale, Acc[3] * Scale, Acc[4] * Scale,
-				Utils::GetActorsSnapshot().size());
+			DX12::Log("[perf] keys=%.2fms menu=%.2fms espDraw=%.2fms overlayOther=%.2fms overlayTotal=%.2fms",
+				Acc[0] * Scale, Acc[1] * Scale, Acc[2] * Scale, Acc[3] * Scale, Acc[4] * Scale);
 
 			for (double& Value : Acc) Value = 0.0;
 			PerfFrames = 0;

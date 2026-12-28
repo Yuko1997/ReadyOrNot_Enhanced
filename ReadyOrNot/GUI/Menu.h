@@ -8,6 +8,8 @@ namespace GUI
     extern ImGuiKey RefillLoadoutKey;
     extern ImGuiKey AimButton;
 
+    bool IsCapturingKeybind();
+    void AbortKeybindCapture();
     void RenderMenu();
     void AddDefaultTooltip(const char* desc);
     void HostOnlyTooltip();

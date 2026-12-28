@@ -51,10 +51,25 @@ namespace
 	UWorld* g_NonLethalBackupWorld = nullptr;
 	std::unordered_map<ABaseMagazineWeapon*, SavedNonLethalWeaponState> g_SavedNonLethalWeapons;
 	std::unordered_map<AReadyOrNotCharacter*, SavedNonLethalNpcState> g_SavedNonLethalNpcs;
+	struct ClientInFlightEvidence
+	{
+		ABaseWeapon* Weapon = nullptr;
+		UInteractableComponent* Comp = nullptr;
+		uint64_t StartMs = 0;
+	};
 	std::mutex g_PendingEvidenceMutex;
 	std::vector<ABaseWeapon*> g_PendingEvidence;
 	UWorld* g_PendingEvidenceWorld = nullptr;
 	uint64_t g_LastEvidencePickupMs = 0;
+	ABaseWeapon* g_ActiveClientEvidence = nullptr;
+	UInteractableComponent* g_ActiveClientInteractComp = nullptr;
+	uint64_t g_ActiveClientEvidenceStartMs = 0;
+	std::vector<ClientInFlightEvidence> g_ClientInFlightEvidence;
+	std::vector<ABaseWeapon*> g_ClientBurstRetries;
+	bool g_ClientEvidenceBurstMode = true;
+	uint64_t g_ClientLastBurstSendMs = 0;
+	int g_ClientBurstSentCount = 0;
+	int g_ClientBurstCollectedCount = 0;
 
 	struct PendingArrestEntry
 	{
@@ -66,6 +81,11 @@ namespace
 	std::vector<PendingArrestEntry> g_PendingArrests;
 	UWorld* g_PendingArrestWorld = nullptr;
 	uint64_t g_LastPendingArrestCheckMs = 0;
+
+	std::mutex g_PendingReportMutex;
+	std::vector<AActor*> g_PendingReports;
+	UWorld* g_PendingReportWorld = nullptr;
+	uint64_t g_LastReportToTOCMs = 0;
 
 	bool CanSafelyPickupWeaponEvidence(
 		ABaseWeapon* Weapon,
@@ -138,6 +158,61 @@ namespace
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
 			DX12::Log("[SEH] ReportToTOC exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetChar);
+		}
+	}
+
+	void SafeReportActorToTOC(AReadyOrNotCharacter* LocalChar, AActor* TargetActor)
+	{
+		if (!LocalChar || !TargetActor || !Utils::IsValidActor(LocalChar) || !Utils::IsValidActor(TargetActor))
+			return;
+		__try
+		{
+			LocalChar->Server_ReportToTOC(TargetActor, false, false);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ReportActorToTOC exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetActor);
+		}
+	}
+
+	bool CanReportActorToTOC(AActor* Actor, AReadyOrNotCharacter* LocalChar, bool* OutIsReportable = nullptr)
+	{
+		if (OutIsReportable) *OutIsReportable = false;
+		if (!Actor || !Utils::IsValidActor(Actor))
+			return false;
+		__try
+		{
+			if (Actor->IsA(AReportableActor::StaticClass()))
+			{
+				AReportableActor* Rep = static_cast<AReportableActor*>(Actor);
+				if (OutIsReportable) *OutIsReportable = true;
+				return Rep->bReportableEnabled && !Rep->bHasBeenReported && !Utils::IsObjectiveCompletedForActor(Rep);
+			}
+
+			if (Actor != LocalChar &&
+				(Actor->IsA(ASuspectCharacter::StaticClass()) ||
+				 Actor->IsA(ACivilianCharacter::StaticClass()) ||
+				 Actor->IsA(ASWATCharacter::StaticClass()) ||
+				 Actor->IsA(APlayerCharacter::StaticClass())))
+			{
+				AReadyOrNotCharacter* Char = static_cast<AReadyOrNotCharacter*>(Actor);
+				const bool bReported = Char->HasBeenReported() || Char->bHasBeenReported;
+				if (bReported)
+					return false;
+
+				return Char->IsDeadOrUnconscious() ||
+					Char->IsIncapacitated() ||
+					Char->IsArrested() ||
+					Char->IsArrestedAndDead() ||
+					Char->IsArrestedAndIncapacitated();
+			}
+
+			return false;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] CanReportActorToTOC exception 0x%08X (actor=%p)", GetExceptionCode(), (void*)Actor);
+			return false;
 		}
 	}
 
@@ -559,6 +634,106 @@ namespace
 			SafeEnsureEvidenceScore(Weapon);
 	}
 
+	UInteractableComponent* SafeGetEvidenceInteractable(ABaseWeapon* Weapon, float* OutMaxTime = nullptr)
+	{
+		if (OutMaxTime) *OutMaxTime = 0.0f;
+		if (!Weapon || !Utils::IsValidActor(Weapon)) return nullptr;
+		__try
+		{
+			UEvidenceComponent* Ev = Weapon->EvidenceComponent;
+			if (Ev && !IsBadReadPtr(Ev, sizeof(void*)) && Ev->VTable && UKismetSystemLibrary::IsValid(Ev))
+			{
+				if (OutMaxTime) *OutMaxTime = Ev->MaxCollectionTime;
+				UInteractableComponent* EvComp = Ev->EvidenceInteractableComponent;
+				if (EvComp && !IsBadReadPtr(EvComp, sizeof(void*)) && EvComp->VTable && UKismetSystemLibrary::IsValid(EvComp))
+					return EvComp;
+			}
+			UInteractableComponent* Fallback = Weapon->InteractableComponent;
+			if (Fallback && !IsBadReadPtr(Fallback, sizeof(void*)) && Fallback->VTable && UKismetSystemLibrary::IsValid(Fallback))
+				return Fallback;
+			return nullptr;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] GetEvidenceInteractable exception 0x%08X (weapon=%p)", GetExceptionCode(), (void*)Weapon);
+			return nullptr;
+		}
+	}
+
+	bool SafeIsWeaponEvidenceCollected(ABaseWeapon* Weapon)
+	{
+		if (!Weapon || !Utils::IsValidActor(Weapon)) return true;
+		__try
+		{
+			UEvidenceComponent* Ev = Weapon->EvidenceComponent;
+			if (!Ev || IsBadReadPtr(Ev, sizeof(void*)) || !Ev->VTable || !UKismetSystemLibrary::IsValid(Ev))
+				return true;
+			if (Ev->IsEvidenceCollected())
+				return true;
+			return Ev->GetEvidenceState() == EEvidenceActorState::Collected;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] IsWeaponEvidenceCollected exception 0x%08X (weapon=%p)", GetExceptionCode(), (void*)Weapon);
+			return true;
+		}
+	}
+
+	bool SafeClientInteractEvidence(AReadyOrNotCharacter* LocalChar, ABaseWeapon* Weapon, UInteractableComponent* InteractComp)
+	{
+		if (!LocalChar || !Weapon || !InteractComp ||
+			!Utils::IsValidActor(LocalChar) || !Utils::IsValidActor(Weapon))
+			return false;
+		__try
+		{
+			LocalChar->Server_Interact(Weapon, InteractComp);
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ClientInteractEvidence exception 0x%08X (weapon=%p)", GetExceptionCode(), (void*)Weapon);
+			return false;
+		}
+	}
+
+	void SafeClientEndInteractEvidence(AReadyOrNotCharacter* LocalChar, ABaseWeapon* Weapon, UInteractableComponent* InteractComp)
+	{
+		if (!LocalChar || !Weapon || !InteractComp || !Utils::IsValidActor(LocalChar))
+			return;
+		__try
+		{
+			LocalChar->Server_EndInteract(Weapon, InteractComp);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ClientEndInteractEvidence exception 0x%08X (weapon=%p)", GetExceptionCode(), (void*)Weapon);
+		}
+	}
+
+	void SafeUnlockClientEvidenceControls(AReadyOrNotCharacter* LocalChar)
+	{
+		if (!LocalChar || !Utils::IsValidActor(LocalChar))
+			return;
+		__try
+		{
+			LocalChar->bMovementLocked = false;
+			LocalChar->bLeaningLocked = false;
+			LocalChar->bAimLocked = false;
+			LocalChar->bActionsLocked = false;
+			LocalChar->bItemSelectionLocked = false;
+
+			if (LocalChar->CollectingLoopAnim1P && !IsBadReadPtr(LocalChar->CollectingLoopAnim1P, sizeof(void*)) && LocalChar->CollectingLoopAnim1P->VTable)
+				LocalChar->StopFPAnimMontage(LocalChar->CollectingLoopAnim1P, 0.0f);
+
+			if (LocalChar->CollectingLoopAnim3P && !IsBadReadPtr(LocalChar->CollectingLoopAnim3P, sizeof(void*)) && LocalChar->CollectingLoopAnim3P->VTable)
+				LocalChar->StopTPAnimMontage(LocalChar->CollectingLoopAnim3P);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] UnlockClientEvidenceControls exception 0x%08X", GetExceptionCode());
+		}
+	}
+
 	void SafeLogEvidenceCount()
 	{
 		int32 Collected = -1;
@@ -646,6 +821,15 @@ void Cheats::ClearPendingWorldQueues()
 		g_PendingEvidence.clear();
 		g_PendingEvidenceWorld = nullptr;
 		g_LastEvidencePickupMs = 0;
+		g_ActiveClientEvidence = nullptr;
+		g_ActiveClientInteractComp = nullptr;
+		g_ActiveClientEvidenceStartMs = 0;
+		g_ClientInFlightEvidence.clear();
+		g_ClientBurstRetries.clear();
+		g_ClientEvidenceBurstMode = true;
+		g_ClientLastBurstSendMs = 0;
+		g_ClientBurstSentCount = 0;
+		g_ClientBurstCollectedCount = 0;
 		g_HasPendingEvidence.store(false, std::memory_order_release);
 	}
 	{
@@ -654,6 +838,13 @@ void Cheats::ClearPendingWorldQueues()
 		g_PendingArrestWorld = nullptr;
 		g_LastPendingArrestCheckMs = 0;
 		g_HasPendingArrests.store(false, std::memory_order_release);
+	}
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingReportMutex);
+		g_PendingReports.clear();
+		g_PendingReportWorld = nullptr;
+		g_LastReportToTOCMs = 0;
+		g_HasPendingReports.store(false, std::memory_order_release);
 	}
 	{
 		std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
@@ -668,6 +859,8 @@ void Cheats::ClearPendingWorldQueues()
 		g_CustomNameRetryCount = 0;
 		g_LastCustomNameAttemptMs = 0;
 	}
+	g_CanDrawReticle.store(false, std::memory_order_relaxed);
+	Cheats::ClearEspSnapshot();
 }
 
 void Cheats::EnqueueGameThreadAction(std::function<void()> Action)
@@ -1314,12 +1507,7 @@ void Cheats::KillAll(ETeam Team)
 
 void Cheats::DrawReticle()
 {
-	if (!CVars.Reticle) return;
-
-	if (!GVars.ReadyOrNotChar) return;
-
-	if (MiscSettings.ReticleWhenThrowing && (!reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar)->bQuickThrowing || !(reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar)->GetEquippedItem() && (reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar)->GetEquippedItem()->ItemType == EItemType::IT_Grenade || reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar)->GetEquippedItem()->ItemType == EItemType::IT_GrenadeNonLethal)))) 
-		return;
+	if (!CVars.Reticle || !g_CanDrawReticle.load(std::memory_order_relaxed)) return;
 
 	if (MiscSettings.CrossReticle)
 	{
@@ -1343,14 +1531,11 @@ void Cheats::GetAllEvidence()
 {
 	UWorld* LiveWorld = UWorld::GetWorld();
 	if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load() ||
-		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) ||
+		!GVars.PlayerController)
 		return;
 
-	if (!GVars.PlayerController || !GVars.PlayerController->HasAuthority())
-	{
-		DX12::Log("[GetAllEvidence] skipped: client has no authority");
-		return;
-	}
+	const int bHasAuth = GVars.PlayerController->HasAuthority() ? 1 : 0;
 
 	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
 	if (Actors.empty()) return;
@@ -1376,8 +1561,8 @@ void Cheats::GetAllEvidence()
 
 	if (Weapons.empty())
 	{
-		DX12::Log("[GetAllEvidence] scanned=%d queued=0 skippedInv=%d skippedOwned=%d skippedState=%d",
-			Scanned, SkippedInv, SkippedOwned, SkippedState);
+		DX12::Log("[GetAllEvidence] scanned=%d queued=0 skippedInv=%d skippedOwned=%d skippedState=%d auth=%d",
+			Scanned, SkippedInv, SkippedOwned, SkippedState, bHasAuth);
 		return;
 	}
 
@@ -1386,72 +1571,453 @@ void Cheats::GetAllEvidence()
 	{
 		g_PendingEvidence.clear();
 		g_PendingEvidenceWorld = GVars.World;
+		g_ActiveClientEvidence = nullptr;
+		g_ActiveClientInteractComp = nullptr;
+		g_ActiveClientEvidenceStartMs = 0;
+		g_ClientInFlightEvidence.clear();
+		g_ClientBurstRetries.clear();
+		g_ClientEvidenceBurstMode = true;
+		g_ClientLastBurstSendMs = 0;
+		g_ClientBurstSentCount = 0;
+		g_ClientBurstCollectedCount = 0;
+	}
+	else if (g_PendingEvidence.empty() && g_ClientInFlightEvidence.empty() && g_ActiveClientEvidence == nullptr)
+	{
+		g_ClientBurstRetries.clear();
+		g_ClientEvidenceBurstMode = true;
+		g_ClientLastBurstSendMs = 0;
+		g_ClientBurstSentCount = 0;
+		g_ClientBurstCollectedCount = 0;
 	}
 
 	for (ABaseWeapon* Weapon : Weapons)
 	{
+		if (Weapon == g_ActiveClientEvidence)
+			continue;
+		bool bInFlight = false;
+		for (const auto& Entry : g_ClientInFlightEvidence)
+		{
+			if (Entry.Weapon == Weapon)
+			{
+				bInFlight = true;
+				break;
+			}
+		}
+		if (bInFlight)
+			continue;
 		if (std::find(g_PendingEvidence.begin(), g_PendingEvidence.end(), Weapon) == g_PendingEvidence.end())
+		{
 			g_PendingEvidence.push_back(Weapon);
+		}
 	}
 
 	g_LastEvidencePickupMs = 0;
-	g_HasPendingEvidence.store(!g_PendingEvidence.empty(), std::memory_order_release);
-	DX12::Log("[GetAllEvidence] scanned=%d queued=%zu skippedInv=%d skippedOwned=%d skippedState=%d",
-		Scanned, Weapons.size(), SkippedInv, SkippedOwned, SkippedState);
+	g_HasPendingEvidence.store(!g_PendingEvidence.empty() || !g_ClientInFlightEvidence.empty() || g_ActiveClientEvidence != nullptr, std::memory_order_release);
+	DX12::Log("[GetAllEvidence] scanned=%d queued=%zu skippedInv=%d skippedOwned=%d skippedState=%d auth=%d",
+		Scanned, Weapons.size(), SkippedInv, SkippedOwned, SkippedState, bHasAuth);
 }
 
 void Cheats::TickPendingEvidence()
 {
-	ABaseWeapon* WeaponToPickup = nullptr;
+	if (!GVars.PlayerController)
+		return;
+
+	const bool bHasAuthority = GVars.PlayerController->HasAuthority();
+
+	if (bHasAuthority)
+	{
+		ABaseWeapon* WeaponToPickup = nullptr;
+		size_t RemainingCount = 0;
+		{
+			std::lock_guard<std::mutex> Lock(g_PendingEvidenceMutex);
+			UWorld* LiveWorld = UWorld::GetWorld();
+			if (g_PendingEvidence.empty() || Utils::bIsLoading.load() || !LiveWorld ||
+				!GVars.World || LiveWorld != GVars.World || LiveWorld != g_PendingEvidenceWorld ||
+				!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+			{
+				g_PendingEvidence.clear();
+				g_PendingEvidenceWorld = nullptr;
+				g_ActiveClientEvidence = nullptr;
+				g_ActiveClientInteractComp = nullptr;
+				g_ActiveClientEvidenceStartMs = 0;
+				g_ClientInFlightEvidence.clear();
+				g_ClientBurstRetries.clear();
+				g_ClientEvidenceBurstMode = true;
+				g_ClientLastBurstSendMs = 0;
+				g_ClientBurstSentCount = 0;
+				g_ClientBurstCollectedCount = 0;
+				g_HasPendingEvidence.store(false, std::memory_order_release);
+				return;
+			}
+
+			if (GVars.ReadyOrNotChar->bIsCollectingEvidence)
+				return;
+
+			const uint64_t NowMs = GetTickCount64();
+			if (g_LastEvidencePickupMs != 0 && (NowMs - g_LastEvidencePickupMs) < 150)
+				return;
+
+			while (!g_PendingEvidence.empty())
+			{
+				ABaseWeapon* Candidate = g_PendingEvidence.back();
+				g_PendingEvidence.pop_back();
+
+				if (CanSafelyPickupWeaponEvidence(Candidate))
+				{
+					WeaponToPickup = Candidate;
+					g_LastEvidencePickupMs = NowMs;
+					break;
+				}
+			}
+
+			RemainingCount = g_PendingEvidence.size();
+			if (g_PendingEvidence.empty())
+				g_HasPendingEvidence.store(false, std::memory_order_release);
+		}
+
+		if (WeaponToPickup)
+		{
+			DX12::Log("[GetAllEvidence] collect weapon=%p (%s) state=%d remaining=%zu",
+				(void*)WeaponToPickup, WeaponToPickup->GetName().c_str(),
+				(int)WeaponToPickup->EvidenceComponent->GetEvidenceState(), RemainingCount);
+			SafeCollectWeaponEvidence(WeaponToPickup);
+			DX12::Log("[GetAllEvidence] collect done weapon=%p", (void*)WeaponToPickup);
+			if (RemainingCount == 0)
+				SafeLogEvidenceCount();
+		}
+		return;
+	}
+
+	// Client path: unlock movement/actions + cancel bagging montages every tick,
+	// burst Server_Interact at 50ms intervals with automatic sequential fallback.
+	if (GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+		SafeUnlockClientEvidenceControls(GVars.ReadyOrNotChar);
+
+	std::vector<ClientInFlightEvidence> ToEnd;
+	ABaseWeapon* NextWeapon = nullptr;
+	UInteractableComponent* NextComp = nullptr;
+	float NextMaxTime = 0.0f;
 	size_t RemainingCount = 0;
+	bool bBurstSend = false;
+	bool bFinishedQueue = false;
+
 	{
 		std::lock_guard<std::mutex> Lock(g_PendingEvidenceMutex);
 		UWorld* LiveWorld = UWorld::GetWorld();
-		if (g_PendingEvidence.empty() || Utils::bIsLoading.load() || !LiveWorld ||
+		if (Utils::bIsLoading.load() || !LiveWorld ||
 			!GVars.World || LiveWorld != GVars.World || LiveWorld != g_PendingEvidenceWorld ||
-			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) ||
-			!GVars.PlayerController || !GVars.PlayerController->HasAuthority())
+			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
 		{
 			g_PendingEvidence.clear();
 			g_PendingEvidenceWorld = nullptr;
+			g_ActiveClientEvidence = nullptr;
+			g_ActiveClientInteractComp = nullptr;
+			g_ActiveClientEvidenceStartMs = 0;
+			g_ClientInFlightEvidence.clear();
+			g_ClientBurstRetries.clear();
+			g_ClientEvidenceBurstMode = true;
+			g_ClientLastBurstSendMs = 0;
+			g_ClientBurstSentCount = 0;
+			g_ClientBurstCollectedCount = 0;
 			g_HasPendingEvidence.store(false, std::memory_order_release);
 			return;
 		}
 
-		if (GVars.ReadyOrNotChar->bIsCollectingEvidence)
+		const uint64_t NowMs = GetTickCount64();
+
+		if (g_ClientEvidenceBurstMode)
+		{
+			for (auto it = g_ClientInFlightEvidence.begin(); it != g_ClientInFlightEvidence.end(); )
+			{
+				if (SafeIsWeaponEvidenceCollected(it->Weapon))
+				{
+					++g_ClientBurstCollectedCount;
+					DX12::Log("[GetAllEvidence][Client] collected weapon=%p (burst %d/%d)",
+						(void*)it->Weapon, g_ClientBurstCollectedCount, g_ClientBurstSentCount);
+					it = g_ClientInFlightEvidence.erase(it);
+				}
+				else if ((NowMs - it->StartMs) >= 2200)
+				{
+					ToEnd.push_back(*it);
+					g_ClientBurstRetries.push_back(it->Weapon);
+					it = g_ClientInFlightEvidence.erase(it);
+				}
+				else
+				{
+					++it;
+				}
+			}
+
+			if (!g_PendingEvidence.empty() &&
+				(g_ClientLastBurstSendMs == 0 || (NowMs - g_ClientLastBurstSendMs) >= 50))
+			{
+				while (!g_PendingEvidence.empty())
+				{
+					ABaseWeapon* Candidate = g_PendingEvidence.back();
+					g_PendingEvidence.pop_back();
+
+					if (!CanSafelyPickupWeaponEvidence(Candidate))
+						continue;
+
+					UInteractableComponent* Comp = SafeGetEvidenceInteractable(Candidate, &NextMaxTime);
+					if (!Comp)
+						continue;
+
+					NextWeapon = Candidate;
+					NextComp = Comp;
+					g_ClientInFlightEvidence.push_back({ Candidate, Comp, NowMs });
+					g_ClientLastBurstSendMs = NowMs;
+					++g_ClientBurstSentCount;
+					bBurstSend = true;
+					break;
+				}
+				RemainingCount = g_PendingEvidence.size();
+			}
+
+			if (g_PendingEvidence.empty() && g_ClientInFlightEvidence.empty())
+			{
+				if (g_ClientBurstRetries.empty())
+				{
+					DX12::Log("[GetAllEvidence][Client] burst complete collected=%d/%d",
+						g_ClientBurstCollectedCount, g_ClientBurstSentCount);
+					g_ClientEvidenceBurstMode = true;
+					g_ClientLastBurstSendMs = 0;
+					g_ClientBurstSentCount = 0;
+					g_ClientBurstCollectedCount = 0;
+					g_HasPendingEvidence.store(false, std::memory_order_release);
+					bFinishedQueue = true;
+				}
+				else
+				{
+					DX12::Log("[GetAllEvidence][Client] burst partial collected=%d/%d, retrying %zu sequentially",
+						g_ClientBurstCollectedCount, g_ClientBurstSentCount, g_ClientBurstRetries.size());
+					for (ABaseWeapon* Retry : g_ClientBurstRetries)
+					{
+						if (CanSafelyPickupWeaponEvidence(Retry))
+							g_PendingEvidence.push_back(Retry);
+					}
+					g_ClientBurstRetries.clear();
+					g_ClientEvidenceBurstMode = false;
+					g_LastEvidencePickupMs = 0;
+					if (g_PendingEvidence.empty())
+					{
+						g_ClientEvidenceBurstMode = true;
+						g_HasPendingEvidence.store(false, std::memory_order_release);
+						bFinishedQueue = true;
+					}
+				}
+			}
+		}
+		else
+		{
+			if (g_ActiveClientEvidence != nullptr)
+			{
+				if (SafeIsWeaponEvidenceCollected(g_ActiveClientEvidence))
+				{
+					DX12::Log("[GetAllEvidence][Client] collected weapon=%p", (void*)g_ActiveClientEvidence);
+					g_ActiveClientEvidence = nullptr;
+					g_ActiveClientInteractComp = nullptr;
+					g_ActiveClientEvidenceStartMs = 0;
+					g_LastEvidencePickupMs = NowMs;
+				}
+				else if ((NowMs - g_ActiveClientEvidenceStartMs) >= 2200)
+				{
+					DX12::Log("[GetAllEvidence][Client] timeout weapon=%p", (void*)g_ActiveClientEvidence);
+					ToEnd.push_back({ g_ActiveClientEvidence, g_ActiveClientInteractComp, g_ActiveClientEvidenceStartMs });
+					g_ActiveClientEvidence = nullptr;
+					g_ActiveClientInteractComp = nullptr;
+					g_ActiveClientEvidenceStartMs = 0;
+					g_LastEvidencePickupMs = NowMs;
+				}
+			}
+
+			if (g_ActiveClientEvidence == nullptr && !g_PendingEvidence.empty())
+			{
+				while (!g_PendingEvidence.empty())
+				{
+					ABaseWeapon* Candidate = g_PendingEvidence.back();
+					g_PendingEvidence.pop_back();
+
+					if (!CanSafelyPickupWeaponEvidence(Candidate))
+						continue;
+
+					UInteractableComponent* Comp = SafeGetEvidenceInteractable(Candidate, &NextMaxTime);
+					if (!Comp)
+						continue;
+
+					NextWeapon = Candidate;
+					NextComp = Comp;
+					g_ActiveClientEvidence = Candidate;
+					g_ActiveClientInteractComp = Comp;
+					g_ActiveClientEvidenceStartMs = NowMs;
+					g_LastEvidencePickupMs = NowMs;
+					break;
+				}
+				RemainingCount = g_PendingEvidence.size();
+			}
+
+			if (g_ActiveClientEvidence == nullptr && g_PendingEvidence.empty())
+			{
+				g_ClientEvidenceBurstMode = true;
+				g_ClientBurstSentCount = 0;
+				g_ClientBurstCollectedCount = 0;
+				g_HasPendingEvidence.store(false, std::memory_order_release);
+				bFinishedQueue = true;
+			}
+		}
+	}
+
+	for (const auto& Entry : ToEnd)
+	{
+		if (Entry.Weapon && Entry.Comp)
+			SafeClientEndInteractEvidence(GVars.ReadyOrNotChar, Entry.Weapon, Entry.Comp);
+	}
+
+	if (NextWeapon && NextComp)
+	{
+		const bool bOk = SafeClientInteractEvidence(GVars.ReadyOrNotChar, NextWeapon, NextComp);
+		DX12::Log("[GetAllEvidence][Client] Server_Interact ok=%d mode=%s weapon=%p (%s) comp=%p maxTime=%.2f remaining=%zu",
+			(int)bOk, bBurstSend ? "burst" : "seq", (void*)NextWeapon, NextWeapon->GetName().c_str(), (void*)NextComp, NextMaxTime, RemainingCount);
+		SafeUnlockClientEvidenceControls(GVars.ReadyOrNotChar);
+		if (!bOk)
+		{
+			std::lock_guard<std::mutex> Lock(g_PendingEvidenceMutex);
+			if (bBurstSend)
+			{
+				for (auto it = g_ClientInFlightEvidence.begin(); it != g_ClientInFlightEvidence.end(); ++it)
+				{
+					if (it->Weapon == NextWeapon)
+					{
+						g_ClientInFlightEvidence.erase(it);
+						break;
+					}
+				}
+				if (g_PendingEvidence.empty() && g_ClientInFlightEvidence.empty() && g_ClientBurstRetries.empty())
+				{
+					g_HasPendingEvidence.store(false, std::memory_order_release);
+					bFinishedQueue = true;
+				}
+			}
+			else if (g_ActiveClientEvidence == NextWeapon)
+			{
+				g_ActiveClientEvidence = nullptr;
+				g_ActiveClientInteractComp = nullptr;
+				g_ActiveClientEvidenceStartMs = 0;
+				if (g_PendingEvidence.empty())
+				{
+					g_ClientEvidenceBurstMode = true;
+					g_HasPendingEvidence.store(false, std::memory_order_release);
+					bFinishedQueue = true;
+				}
+			}
+		}
+	}
+
+	if (bFinishedQueue)
+	{
+		if (GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+			SafeUnlockClientEvidenceControls(GVars.ReadyOrNotChar);
+		SafeLogEvidenceCount();
+	}
+}
+
+void Cheats::ReportAllToTOC()
+{
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load() ||
+		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) ||
+		!GVars.GameState || !GVars.GameState->VTable)
+		return;
+
+	AReadyOrNotCharacter* LocalChar = GVars.ReadyOrNotChar;
+	std::vector<AActor*> Targets;
+	int ReportableCount = 0;
+	int CharCount = 0;
+
+	auto TryAddTarget = [&](AActor* Actor)
+	{
+		bool bIsReportable = false;
+		if (!CanReportActorToTOC(Actor, LocalChar, &bIsReportable))
 			return;
+		if (std::find(Targets.begin(), Targets.end(), Actor) != Targets.end())
+			return;
+
+		Targets.push_back(Actor);
+		if (bIsReportable) ++ReportableCount;
+		else ++CharCount;
+	};
+
+	TArray<AReportableActor*> Reportables = GVars.GameState->AllReportableActors;
+	const int32 RepNum = Reportables.Num();
+	if (RepNum > 0 && RepNum < 4096)
+	{
+		for (int32 i = 0; i < RepNum; ++i)
+			TryAddTarget(Reportables[i]);
+	}
+
+	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
+	for (AActor* Actor : Actors)
+		TryAddTarget(Actor);
+
+	const int bHasAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority()) ? 1 : 0;
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingReportMutex);
+		g_PendingReports = std::move(Targets);
+		g_PendingReportWorld = LiveWorld;
+		g_LastReportToTOCMs = 0;
+		g_HasPendingReports.store(!g_PendingReports.empty(), std::memory_order_release);
+	}
+
+	DX12::Log("[ReportAllToTOC] queued=%d (reportables=%d chars=%d) auth=%d",
+		ReportableCount + CharCount, ReportableCount, CharCount, bHasAuth);
+}
+
+void Cheats::TickPendingReports()
+{
+	AActor* TargetToReport = nullptr;
+	size_t RemainingCount = 0;
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingReportMutex);
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (g_PendingReports.empty() || Utils::bIsLoading.load() || !LiveWorld ||
+			!GVars.World || LiveWorld != GVars.World || LiveWorld != g_PendingReportWorld ||
+			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			g_PendingReports.clear();
+			g_PendingReportWorld = nullptr;
+			g_HasPendingReports.store(false, std::memory_order_release);
+			return;
+		}
 
 		const uint64_t NowMs = GetTickCount64();
-		if (g_LastEvidencePickupMs != 0 && (NowMs - g_LastEvidencePickupMs) < 150)
+		if (g_LastReportToTOCMs != 0 && (NowMs - g_LastReportToTOCMs) < 150)
 			return;
 
-		while (!g_PendingEvidence.empty())
+		while (!g_PendingReports.empty())
 		{
-			ABaseWeapon* Candidate = g_PendingEvidence.back();
-			g_PendingEvidence.pop_back();
+			AActor* Candidate = g_PendingReports.back();
+			g_PendingReports.pop_back();
 
-			if (CanSafelyPickupWeaponEvidence(Candidate))
+			if (CanReportActorToTOC(Candidate, GVars.ReadyOrNotChar))
 			{
-				WeaponToPickup = Candidate;
-				g_LastEvidencePickupMs = NowMs;
+				TargetToReport = Candidate;
+				g_LastReportToTOCMs = NowMs;
 				break;
 			}
 		}
 
-		RemainingCount = g_PendingEvidence.size();
-		if (g_PendingEvidence.empty())
-			g_HasPendingEvidence.store(false, std::memory_order_release);
+		RemainingCount = g_PendingReports.size();
+		if (g_PendingReports.empty())
+			g_HasPendingReports.store(false, std::memory_order_release);
 	}
 
-	if (WeaponToPickup)
+	if (TargetToReport)
 	{
-		DX12::Log("[GetAllEvidence] collect weapon=%p (%s) state=%d remaining=%zu",
-			(void*)WeaponToPickup, WeaponToPickup->GetName().c_str(),
-			(int)WeaponToPickup->EvidenceComponent->GetEvidenceState(), RemainingCount);
-		SafeCollectWeaponEvidence(WeaponToPickup);
-		DX12::Log("[GetAllEvidence] collect done weapon=%p", (void*)WeaponToPickup);
+		DX12::Log("[ReportAllToTOC] report target=%p (%s) remaining=%zu",
+			(void*)TargetToReport, TargetToReport->GetName().c_str(), RemainingCount);
+		SafeReportActorToTOC(GVars.ReadyOrNotChar, TargetToReport);
 		if (RemainingCount == 0)
-			SafeLogEvidenceCount();
+			DX12::Log("[ReportAllToTOC] complete");
 	}
 }
 
@@ -2506,7 +3072,18 @@ namespace
 		const size_t Last = Out.find_last_not_of(" \t");
 		Out = Out.substr(First, Last - First + 1);
 
-		constexpr size_t MaxBytes = 64;
+		constexpr size_t MaxUtf16Chars = 30;
+		std::wstring Wide = UtfN::StringToWString(Out);
+		if (Wide.size() > MaxUtf16Chars)
+		{
+			size_t End = MaxUtf16Chars;
+			if (End > 0 && Wide[End - 1] >= 0xD800 && Wide[End - 1] <= 0xDBFF)
+				--End;
+			Wide.resize(End);
+		}
+		Out = UtfN::WStringToString(Wide);
+
+		constexpr size_t MaxBytes = 120;
 		if (Out.size() > MaxBytes)
 		{
 			size_t End = MaxBytes;
@@ -2550,12 +3127,14 @@ namespace
 		}
 	}
 
-	bool SafeApplyPlayerNameRaw(UWorld* World, APlayerController* PC, APlayerState* PS, const wchar_t* WideName, int* OutHasAuth, int* OutHasGM)
+	bool SafeApplyPlayerNameRaw(UWorld* World, APlayerController* PC, APlayerState* PS, const wchar_t* WideName, int* OutHasAuth, int* OutHasGM, int* OutSkippedUnowned)
 	{
 		if (OutHasAuth)
 			*OutHasAuth = 0;
 		if (OutHasGM)
 			*OutHasGM = 0;
+		if (OutSkippedUnowned)
+			*OutSkippedUnowned = 0;
 
 		if (!World || IsBadReadPtr(World, sizeof(void*)) || !World->VTable ||
 			!PC || IsBadReadPtr(PC, sizeof(void*)) || !PC->VTable ||
@@ -2574,6 +3153,13 @@ namespace
 			if (OutHasGM)
 				*OutHasGM = bHasGM ? 1 : 0;
 
+			if (!bHasAuth && PS->Owner != PC)
+			{
+				if (OutSkippedUnowned)
+					*OutSkippedUnowned = 1;
+				return false;
+			}
+
 			if (bHasAuth && bHasGM)
 			{
 				World->AuthorityGameMode->ChangeName(PC, FString(WideName), true);
@@ -2583,12 +3169,12 @@ namespace
 			const bool bMatches = (Current.CStr() && wcscmp(Current.CStr(), WideName) == 0);
 			if (!bMatches)
 			{
-				PC->ServerChangeName(FString(WideName));
 				if (PS->IsA(AReadyOrNotPlayerState::StaticClass()))
 				{
 					static_cast<AReadyOrNotPlayerState*>(PS)->Server_SetPlayerName(
 						UKismetStringLibrary::Conv_StringToName(WideName));
 				}
+				PC->ServerChangeName(FString(WideName));
 
 				if (bHasAuth)
 				{
@@ -2752,14 +3338,26 @@ void Cheats::UpdateCustomPlayerName()
 			return;
 
 		const std::string CurrentNameUtf8 = UtfN::WStringToString(std::wstring(CurrentBuf));
+		const std::string SteamOrigName = Hooks::GetOriginalSteamPersonaName();
 		const uint64_t TickMs = GetTickCount64();
+		static APlayerState* s_LastVoipPS = nullptr;
+		static std::string s_LastVoipName;
+
 		std::string DesiredName;
+		std::wstring WideDesired;
+		bool bNameMatches = false;
+		bool bNeedVoipRefresh = false;
 		{
 			std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
 			g_CurrentDisplayPlayerName = CurrentNameUtf8;
 
-			if (g_OriginalPlayerName.empty() && !CurrentNameUtf8.empty())
-				g_OriginalPlayerName = CurrentNameUtf8;
+			if (g_OriginalPlayerName.empty())
+			{
+				if (!SteamOrigName.empty())
+					g_OriginalPlayerName = SteamOrigName;
+				else if (!CurrentNameUtf8.empty() && CurrentNameUtf8 != g_ActiveCustomNameUtf8)
+					g_OriginalPlayerName = CurrentNameUtf8;
+			}
 
 			DesiredName = CVars.CustomPlayerName
 				? g_ActiveCustomNameUtf8
@@ -2768,12 +3366,25 @@ void Cheats::UpdateCustomPlayerName()
 			if (DesiredName.empty())
 				return;
 
-			if (CurrentNameUtf8 == DesiredName)
+			WideDesired = UtfN::StringToWString(DesiredName);
+			if (WideDesired.empty())
+				return;
+
+			const bool bExactMatch = (CurrentNameUtf8 == DesiredName);
+			const bool bCaseInsensitiveSameAttempt =
+				(!bForceApply &&
+				 PS == g_LastCustomNamePlayerState &&
+				 DesiredName == g_LastAttemptedPlayerName &&
+				 _wcsicmp(CurrentBuf, WideDesired.c_str()) == 0);
+			bNameMatches = bExactMatch || bCaseInsensitiveSameAttempt;
+			bNeedVoipRefresh = (bForceApply || PS != s_LastVoipPS || DesiredName != s_LastVoipName);
+
+			if (bNameMatches)
 			{
 				g_CustomNameRetryCount = 0;
 				g_LastCustomNamePlayerState = PS;
 				g_LastAttemptedPlayerName = DesiredName;
-				if (!bForceApply)
+				if (!bNeedVoipRefresh)
 					return;
 			}
 			else
@@ -2782,7 +3393,7 @@ void Cheats::UpdateCustomPlayerName()
 				{
 					if (PS == g_LastCustomNamePlayerState && DesiredName == g_LastAttemptedPlayerName)
 					{
-						if (g_CustomNameRetryCount >= 3 || (TickMs - g_LastCustomNameAttemptMs) < 2000)
+						if (g_CustomNameRetryCount >= 6 || (TickMs - g_LastCustomNameAttemptMs) < 2000)
 							return;
 					}
 					else
@@ -2802,13 +3413,11 @@ void Cheats::UpdateCustomPlayerName()
 			}
 		}
 
-		const std::wstring WideName = UtfN::StringToWString(DesiredName);
-		if (WideName.empty())
-			return;
-
-		if (CurrentNameUtf8 == DesiredName)
+		if (bNameMatches)
 		{
-			const int VoipRefreshed = SafeRefreshVoipWidgetsRaw(PS, WideName.c_str());
+			const int VoipRefreshed = SafeRefreshVoipWidgetsRaw(PS, WideDesired.c_str());
+			s_LastVoipPS = PS;
+			s_LastVoipName = DesiredName;
 			if (VoipRefreshed > 0)
 			{
 				DX12::Log("[CustomID] refreshed existing voipRefreshed=%d name='%s'",
@@ -2819,10 +3428,21 @@ void Cheats::UpdateCustomPlayerName()
 
 		int bHasAuth = 0;
 		int bHasGM = 0;
-		if (!SafeApplyPlayerNameRaw(LiveWorld, PC, PS, WideName.c_str(), &bHasAuth, &bHasGM))
+		int bSkippedUnowned = 0;
+		if (!SafeApplyPlayerNameRaw(LiveWorld, PC, PS, WideDesired.c_str(), &bHasAuth, &bHasGM, &bSkippedUnowned))
+		{
+			if (bSkippedUnowned)
+			{
+				std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+				if (g_CustomNameRetryCount > 0)
+					--g_CustomNameRetryCount;
+			}
 			return;
+		}
 
-		const int VoipRefreshed = SafeRefreshVoipWidgetsRaw(PS, WideName.c_str());
+		const int VoipRefreshed = SafeRefreshVoipWidgetsRaw(PS, WideDesired.c_str());
+		s_LastVoipPS = PS;
+		s_LastVoipName = DesiredName;
 
 		wchar_t AfterBuf[256] = {};
 		std::string AfterUtf8 = CurrentNameUtf8;

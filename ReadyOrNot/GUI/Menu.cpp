@@ -57,10 +57,128 @@ void GUI::HostOnlyTooltip()
 	AddDefaultTooltip(Localization::T("HOST_ONLY_IF_YOU_ARE_NOT_THE_HOST_THIS_FEATURE_WILL_NOT_FUNCTION"));
 }
 
+namespace
+{
+	struct KeybindCaptureState
+	{
+		ImGuiKey* Target = nullptr;
+		ImGuiKey Previous = ImGuiKey_None;
+	};
+
+	KeybindCaptureState g_KeybindCapture;
+
+	void CancelKeybindCapture()
+	{
+		if (g_KeybindCapture.Target)
+			*g_KeybindCapture.Target = g_KeybindCapture.Previous;
+		g_KeybindCapture.Target = nullptr;
+	}
+
+	ImGuiKey PollPressedKey()
+	{
+		for (int KeyValue = ImGuiKey_NamedKey_BEGIN; KeyValue < ImGuiKey_NamedKey_END; ++KeyValue)
+		{
+			const ImGuiKey Candidate = static_cast<ImGuiKey>(KeyValue);
+			if (Candidate == ImGuiKey_Escape || Candidate == ImGuiKey_MouseWheelX || Candidate == ImGuiKey_MouseWheelY)
+				continue;
+			if (ImGui::IsKeyPressed(Candidate, false))
+				return Candidate;
+		}
+		return ImGuiKey_None;
+	}
+
+	void RenderKeybindField(const char* Label, ImGuiKey& Key, bool bAllowNone, const char* Tooltip)
+	{
+		ImGui::PushID(Label);
+
+		if (g_KeybindCapture.Target == &Key)
+		{
+			if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+				CancelKeybindCapture();
+			else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+				CancelKeybindCapture();
+			else
+			{
+				const ImGuiKey Captured = PollPressedKey();
+				if (Captured != ImGuiKey_None)
+				{
+					Key = Captured;
+					g_KeybindCapture.Target = nullptr;
+				}
+			}
+		}
+
+		const bool bCapturing = g_KeybindCapture.Target == &Key;
+		const char* Preview = Localization::T("KEYBIND_PRESS_ANY_KEY");
+		if (!bCapturing)
+			Preview = (Key == ImGuiKey_None) ? Localization::T("KEYBIND_NONE") : ImGui::GetKeyName(Key);
+		if (!Preview || !*Preview)
+			Preview = Localization::T("KEYBIND_NONE");
+
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted(Label);
+		ImGui::SameLine();
+		if (bCapturing)
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.28f, 0.47f, 0.76f, 1.0f));
+		const bool bPressed = ImGui::Button("##KeybindValue", ImVec2(180.0f * Engine::UIScale, 0.0f));
+		if (bCapturing)
+			ImGui::PopStyleColor();
+
+		const ImVec2 ButtonMin = ImGui::GetItemRectMin();
+		const ImVec2 ButtonMax = ImGui::GetItemRectMax();
+		const ImVec2 TextSize = ImGui::CalcTextSize(Preview);
+		ImGui::GetWindowDrawList()->AddText(
+			ImVec2(ButtonMin.x + (ButtonMax.x - ButtonMin.x - TextSize.x) * 0.5f, ButtonMin.y + (ButtonMax.y - ButtonMin.y - TextSize.y) * 0.5f),
+			ImGui::GetColorU32(ImGuiCol_Text), Preview);
+
+		if (bPressed)
+		{
+			if (bCapturing)
+				CancelKeybindCapture();
+			else
+			{
+				g_KeybindCapture.Target = &Key;
+				g_KeybindCapture.Previous = Key;
+			}
+		}
+
+		if (bAllowNone && !bCapturing)
+		{
+			if (ImGui::BeginPopupContextItem("##KeybindClear"))
+			{
+				if (ImGui::MenuItem(Localization::T("KEYBIND_CLEAR")))
+					Key = ImGuiKey_None;
+				ImGui::EndPopup();
+			}
+		}
+
+		if (bCapturing)
+			GUI::AddDefaultTooltip(Localization::T("KEYBIND_PRESS_ESCAPE_TO_CANCEL"));
+		else if (Tooltip)
+			GUI::AddDefaultTooltip(Tooltip);
+
+		ImGui::PopID();
+	}
+}
+
+bool GUI::IsCapturingKeybind()
+{
+	return g_KeybindCapture.Target != nullptr;
+}
+
+void GUI::AbortKeybindCapture()
+{
+	CancelKeybindCapture();
+}
+
 
 void GUI::RenderMenu()
 {
-	if (!ShowMenu) return;
+	if (!ShowMenu)
+	{
+		CancelKeybindCapture();
+		return;
+	}
 
 	ImGui::SetNextWindowSize(ImVec2(600.0f * Engine::UIScale, 500.0f * Engine::UIScale), ImGuiCond_FirstUseEver);
 	ImGui::SetNextWindowSizeConstraints(ImVec2(500.0f * Engine::UIScale, 400.0f * Engine::UIScale), ImVec2(FLT_MAX, FLT_MAX));
@@ -84,20 +202,19 @@ void GUI::RenderMenu()
 
 			ImGui::Text(Localization::T("VERSION_D_D_D"), MAJORVERSION, MINORVERSION, PATCHVERSION);
 
-			if (GVars.PlayerController && GVars.PlayerController->PlayerState)
+			const std::string CachedPlayerName = Cheats::GetCachedPlayerName();
+			if (!CachedPlayerName.empty())
 			{
-				APlayerState* PlayerState = GVars.PlayerController->PlayerState;
-				std::string PlayerName = PlayerState->GetPlayerName().ToString();
-				ImGui::Text(Localization::T("THANKS_FOR_USING_THIS_CHEAT_S"), PlayerName.c_str());
+				ImGui::Text(Localization::T("THANKS_FOR_USING_THIS_CHEAT_S"), CachedPlayerName.c_str());
 			}
 			else
 			{
 				ImGui::Text(Localization::T("USERNAME_NOT_FOUND_BUT_THANKS_FOR_USING_ANYWAY"));
 			}
 
-			if (GVars.PlayerController)
+			if (Utils::IsValidActor(GVars.PlayerController))
 			{
-				if (GVars.PlayerController->HasAuthority())
+				if (GVars.PlayerController->Role == ENetRole::ROLE_Authority)
 					ImGui::TextColored(ImVec4(0, 1, 0, 1), Localization::T("CURRENT_AUTH_HOST_AUTHORITY"));
 				else
 					ImGui::TextColored(ImVec4(1, 0, 0, 1), Localization::T("CURRENT_AUTH_CLIENT"));
@@ -119,7 +236,7 @@ void GUI::RenderMenu()
 			ImGui::Checkbox(Localization::T("AIMBOT"), &CVars.Aimbot);
 
 			ImGui::Checkbox(Localization::T("SILENT_AIM"), &CVars.SilentAim);
-			AddDefaultTooltip(Localization::T("NOT_PERFECT_YET_USE_WITH_CAUTION"));
+			AddDefaultTooltip(Localization::T("SILENT_AIM_WARNING"));
 
 			ImGui::Checkbox(Localization::T("ESP"), &CVars.ESP);
 
@@ -240,7 +357,11 @@ void GUI::RenderMenu()
 
 			if (ImGui::Button(Localization::T("COLLECT_ALL_EVIDENCE")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::GetAllEvidence(); });
-			HostOnlyTooltip();
+			AddDefaultTooltip(Localization::T("COLLECT_ALL_EVIDENCE_TOOLTIP"));
+
+			if (ImGui::Button(Localization::T("REPORT_ALL_TO_TOC")))
+				Cheats::EnqueueGameThreadAction([]() { Cheats::ReportAllToTOC(); });
+			AddDefaultTooltip(Localization::T("REPORT_ALL_TO_TOC_TOOLTIP"));
 
 			if (ImGui::Button(Localization::T("AUTO_WIN")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::AutoWin(); });
@@ -331,30 +452,60 @@ void GUI::RenderMenu()
 
 				ImGui::Checkbox(Localization::T("REQUIRE_KEY_HELD"), &AimbotSettings.RequireKeyHeld);
 
-				const char* ABpreview = ImGui::GetKeyName(AimbotSettings.AimbotKey);
-				if (!ABpreview) ABpreview = "None";
-
-				if (ImGui::BeginCombo(Localization::T("AIMBOT_KEY"), ABpreview))
-				{
-					for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
-					{
-						ImGuiKey current = static_cast<ImGuiKey>(key);
-						const char* keyName = ImGui::GetKeyName(current);
-						if (!keyName || !*keyName) continue; // skip empty names
-
-						bool isSelected = (AimbotSettings.AimbotKey == current);
-						if (ImGui::Selectable(keyName, isSelected))
-							AimbotSettings.AimbotKey = current;
-
-						if (isSelected)
-							ImGui::SetItemDefaultFocus();
-					}
-					ImGui::EndCombo();
-					AddDefaultTooltip(Localization::T("AIMBOT_ONLY_ACTIVATES_WHILE_HOLDING_THIS_KEY"));
-				}
+				RenderKeybindField(Localization::T("AIMBOT_KEY"), AimbotSettings.AimbotKey, false, Localization::T("AIMBOT_ONLY_ACTIVATES_WHILE_HOLDING_THIS_KEY"));
 
 				ImGui::Checkbox(Localization::T("EXCLUDE_TARGET_SUSPECTS"), &AimbotSettings.ExcludeTargetSuspects);
 				AddDefaultTooltip(Localization::T("REGULAR_AIMBOT_WILL_NOT_TARGET_MISSION_CRITICAL_SUSPECTS_THAT_SHOULD_BE_ARRESTED"));
+
+				ImGui::TreePop();
+			}
+
+			if (ImGui::TreeNode(Localization::T("SILENT_AIM_SETTINGS")))
+			{
+				ImGui::Checkbox(Localization::T("TARGET_CIVILIANS"), &SilentAimSettings.TargetCivilians);
+
+				ImGui::Checkbox(Localization::T("TARGET_ALL"), &SilentAimSettings.TargetAll);
+
+				ImGui::Checkbox(Localization::T("TARGET_DEAD"), &SilentAimSettings.TargetDead);
+
+				ImGui::Checkbox(Localization::T("TARGET_SURRENDERED"), &SilentAimSettings.TargetSurrendered);
+
+				ImGui::Checkbox(Localization::T("TARGET_ARRESTED"), &SilentAimSettings.TargetArrested);
+
+				ImGui::SliderFloat(Localization::T("SILENT_AIM_FOV"), &SilentAimSettings.MaxFOV, 0, 180.0f, "%.1f");
+
+				ImGui::Checkbox(Localization::T("DRAW_FOV"), &SilentAimSettings.DrawFOV);
+
+				ImGui::SliderFloat(Localization::T("FOV_THICKNESS"), &SilentAimSettings.FOVThickness, 0.1f, 10.0f, "%.2f");
+
+				ImGui::Checkbox(Localization::T("DRAW_ARROW"), &SilentAimSettings.DrawArrow);
+
+				ImGui::SliderFloat(Localization::T("ARROW_THICKNESS"), &SilentAimSettings.ArrowThickness, 0.1f, 10.0f, "%.2f");
+
+				ImGui::Checkbox(Localization::T("REQUIRE_LOS"), &SilentAimSettings.RequiresLOS);
+
+				ImGui::SliderFloat(Localization::T("HIT_CHANCE"), &SilentAimSettings.HitChance, 0.0f, 100, "%.1f");
+
+				if (ImGui::BeginCombo(Localization::T("TARGET_BONE"), GetBoneDisplayName(TextVars.SilentAimBone)))
+				{
+					for (int i = 0; i < IM_ARRAYSIZE(BoneOptions); i++)
+					{
+						bool is_selected = (TextVars.SilentAimBone == BoneOptions[i].second);
+						if (ImGui::Selectable(Localization::T(BoneOptions[i].first), is_selected))
+						{
+							TextVars.SilentAimBone = BoneOptions[i].second;
+						}
+						if (is_selected)
+							ImGui::SetItemDefaultFocus(); // make the selected item visible
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::Checkbox(Localization::T("MAGIC_BULLET"), &SilentAimSettings.MagicBullet);
+				AddDefaultTooltip(Localization::T("BULLETS_SPAWN_DIRECTLY_ON_TARGETS_RECOMMENDED_FOR_HOST_ONLY_MAY_BE_UNSTABLE_OR_NON_FUNCTIONAL_FOR_CLIENTS"));
+				HostOnlyTooltip();
+
+				ImGui::Checkbox(Localization::T("EXCLUDE_TARGET_SUSPECTS"), &SilentAimSettings.ExcludeTargetSuspects);
+				AddDefaultTooltip(Localization::T("SILENT_AIM_WILL_NOT_TARGET_MISSION_CRITICAL_SUSPECTS_THAT_SHOULD_BE_ARRESTED"));
 
 				ImGui::TreePop();
 			}
@@ -423,56 +574,6 @@ void GUI::RenderMenu()
 				ImGui::TreePop();
 			}
 
-			if (ImGui::TreeNode(Localization::T("SILENT_AIM_SETTINGS")))
-			{
-				ImGui::Checkbox(Localization::T("TARGET_CIVILIANS"), &SilentAimSettings.TargetCivilians);
-
-				ImGui::Checkbox(Localization::T("TARGET_ALL"), &SilentAimSettings.TargetAll);
-
-				ImGui::Checkbox(Localization::T("TARGET_DEAD"), &SilentAimSettings.TargetDead);
-
-				ImGui::Checkbox(Localization::T("TARGET_SURRENDERED"), &SilentAimSettings.TargetSurrendered);
-
-				ImGui::Checkbox(Localization::T("TARGET_ARRESTED"), &SilentAimSettings.TargetArrested);
-
-				ImGui::SliderFloat(Localization::T("SILENT_AIM_FOV"), &SilentAimSettings.MaxFOV, 0, 180.0f, "%.1f");
-
-				ImGui::Checkbox(Localization::T("DRAW_FOV"), &SilentAimSettings.DrawFOV);
-
-				ImGui::SliderFloat(Localization::T("FOV_THICKNESS"), &SilentAimSettings.FOVThickness, 0.1f, 10.0f, "%.2f");
-
-				ImGui::Checkbox(Localization::T("DRAW_ARROW"), &SilentAimSettings.DrawArrow);
-
-				ImGui::SliderFloat(Localization::T("ARROW_THICKNESS"), &SilentAimSettings.ArrowThickness, 0.1f, 10.0f, "%.2f");
-
-				ImGui::Checkbox(Localization::T("REQUIRE_LOS"), &SilentAimSettings.RequiresLOS);
-
-				ImGui::SliderFloat(Localization::T("HIT_CHANCE"), &SilentAimSettings.HitChance, 0.0f, 100, "%.1f");
-
-				if (ImGui::BeginCombo(Localization::T("TARGET_BONE"), GetBoneDisplayName(TextVars.SilentAimBone)))
-				{
-					for (int i = 0; i < IM_ARRAYSIZE(BoneOptions); i++)
-					{
-						bool is_selected = (TextVars.SilentAimBone == BoneOptions[i].second);
-						if (ImGui::Selectable(Localization::T(BoneOptions[i].first), is_selected))
-						{
-							TextVars.SilentAimBone = BoneOptions[i].second;
-						}
-						if (is_selected)
-							ImGui::SetItemDefaultFocus(); // make the selected item visible
-					}
-					ImGui::EndCombo();
-				}
-				ImGui::Checkbox(Localization::T("MAGIC_BULLET"), &SilentAimSettings.MagicBullet);
-				AddDefaultTooltip(Localization::T("BULLETS_SPAWN_DIRECTLY_ON_TARGETS_RECOMMENDED_FOR_HOST_ONLY_MAY_BE_UNSTABLE_OR_NON_FUNCTIONAL_FOR_CLIENTS"));
-				HostOnlyTooltip();
-
-				ImGui::Checkbox(Localization::T("EXCLUDE_TARGET_SUSPECTS"), &SilentAimSettings.ExcludeTargetSuspects);
-				AddDefaultTooltip(Localization::T("SILENT_AIM_WILL_NOT_TARGET_MISSION_CRITICAL_SUSPECTS_THAT_SHOULD_BE_ARRESTED"));
-
-				ImGui::TreePop();
-			}
-
 			if (ImGui::TreeNode(Localization::T("MISC_SETTINGS")))
 			{
 				ImGui::SeparatorText(Localization::T("RETICLE_SETTINGS"));
@@ -511,93 +612,10 @@ void GUI::RenderMenu()
 
 				ImGui::SeparatorText(Localization::T("KEYBINDS"));
 
-				// Create a combo box
-				const char* TBpreview = ImGui::GetKeyName(TriggerBotKey);
-				if (!TBpreview) TBpreview = "None";
-
-				if (ImGui::BeginCombo(Localization::T("TRIGGERBOT_KEY"), TBpreview))
-				{
-					for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
-					{
-						ImGuiKey current = static_cast<ImGuiKey>(key);
-						const char* keyName = ImGui::GetKeyName(current);
-						if (!keyName || !*keyName) continue; // skip empty names
-
-						bool isSelected = (TriggerBotKey == current);
-						if (ImGui::Selectable(keyName, isSelected))
-							TriggerBotKey = current;
-
-						if (isSelected)
-							ImGui::SetItemDefaultFocus();
-					}
-					ImGui::EndCombo();
-				}
-
-				const char* ESPpreview = ImGui::GetKeyName(ESPKey);
-				if (!ESPpreview) ESPpreview = "None";
-
-				if (ImGui::BeginCombo(Localization::T("ESP_KEY"), ESPpreview))
-				{
-					for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
-					{
-						ImGuiKey current = static_cast<ImGuiKey>(key);
-						const char* keyName = ImGui::GetKeyName(current);
-						if (!keyName || !*keyName) continue; // skip empty names
-
-						bool isSelected = (ESPKey == current);
-						if (ImGui::Selectable(keyName, isSelected))
-							ESPKey = current;
-
-						if (isSelected)
-							ImGui::SetItemDefaultFocus();
-					}
-					ImGui::EndCombo();
-				}
-
-				const char* RefillPreview = (RefillLoadoutKey == ImGuiKey_None) ? "None" : ImGui::GetKeyName(RefillLoadoutKey);
-				if (!RefillPreview) RefillPreview = "None";
-
-				if (ImGui::BeginCombo(Localization::T("REFILL_LOADOUT_KEY"), RefillPreview))
-				{
-					if (ImGui::Selectable("None", RefillLoadoutKey == ImGuiKey_None))
-						RefillLoadoutKey = ImGuiKey_None;
-
-					for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
-					{
-						ImGuiKey current = static_cast<ImGuiKey>(key);
-						const char* keyName = ImGui::GetKeyName(current);
-						if (!keyName || !*keyName) continue;
-
-						bool isSelected = (RefillLoadoutKey == current);
-						if (ImGui::Selectable(keyName, isSelected))
-							RefillLoadoutKey = current;
-
-						if (isSelected)
-							ImGui::SetItemDefaultFocus();
-					}
-					ImGui::EndCombo();
-				}
-
-				const char* AimPreview = ImGui::GetKeyName(AimButton);
-				if (!AimPreview) AimPreview = "None";
-
-				if (ImGui::BeginCombo(Localization::T("AIM_KEY"), AimPreview))
-				{
-					for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
-					{
-						ImGuiKey current = static_cast<ImGuiKey>(key);
-						const char* keyName = ImGui::GetKeyName(current);
-						if (!keyName || !*keyName) continue; // skip empty names
-
-						bool isSelected = (AimButton == current);
-						if (ImGui::Selectable(keyName, isSelected))
-							AimButton = current;
-
-						if (isSelected)
-							ImGui::SetItemDefaultFocus();
-					}
-					ImGui::EndCombo();
-				}
+				RenderKeybindField(Localization::T("TRIGGERBOT_KEY"), TriggerBotKey, false, nullptr);
+				RenderKeybindField(Localization::T("ESP_KEY"), ESPKey, false, nullptr);
+				RenderKeybindField(Localization::T("REFILL_LOADOUT_KEY"), RefillLoadoutKey, true, nullptr);
+				RenderKeybindField(Localization::T("AIM_KEY"), AimButton, false, nullptr);
 
 				ImGui::TreePop();
 			}

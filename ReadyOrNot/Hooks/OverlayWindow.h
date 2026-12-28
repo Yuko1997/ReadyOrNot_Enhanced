@@ -8,4 +8,6 @@ namespace OverlayWindow
 	void Stop();
 	bool IsRunning();
 	bool HasFailed();
+	bool IsOverlayThread();
+	void GetOverlaySize(float& outW, float& outH);
 }

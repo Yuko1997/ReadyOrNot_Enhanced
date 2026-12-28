@@ -37,13 +37,18 @@ namespace
 	// struct layout, so every field is clamped before it reaches ImGui or the cheat logic.
 	void SanitizeSettings()
 	{
-		const int KeyValue = static_cast<int>(AimbotSettings.AimbotKey);
-		if (KeyValue < static_cast<int>(ImGuiKey_None) || KeyValue >= static_cast<int>(ImGuiKey_NamedKey_END))
-			AimbotSettings.AimbotKey = ImGuiKey_MouseRight;
+		auto SanitizeKey = [](ImGuiKey& Key, ImGuiKey Fallback)
+		{
+			const int Value = static_cast<int>(Key);
+			if (Value < static_cast<int>(ImGuiKey_None) || Value >= static_cast<int>(ImGuiKey_NamedKey_END))
+				Key = Fallback;
+		};
 
-		const int RefillKeyVal = static_cast<int>(GUI::RefillLoadoutKey);
-		if (RefillKeyVal < static_cast<int>(ImGuiKey_None) || RefillKeyVal >= static_cast<int>(ImGuiKey_NamedKey_END))
-			GUI::RefillLoadoutKey = ImGuiKey_None;
+		SanitizeKey(AimbotSettings.AimbotKey, ImGuiKey_MouseRight);
+		SanitizeKey(GUI::TriggerBotKey, ImGuiKey_None);
+		SanitizeKey(GUI::ESPKey, ImGuiKey_None);
+		SanitizeKey(GUI::RefillLoadoutKey, ImGuiKey_None);
+		SanitizeKey(GUI::AimButton, ImGuiKey_None);
 
 		const int LanguageValue = static_cast<int>(MiscSettings.CurrentLanguage);
 		if (LanguageValue < 0 || LanguageValue > 1)
@@ -262,6 +267,9 @@ std::string SerializeSettings()
 
 	Out << "\n[gui]\n";
 	PUT_I("gui", RefillLoadoutKey, static_cast<int>(GUI::RefillLoadoutKey));
+	PUT_I("gui", TriggerBotKey, static_cast<int>(GUI::TriggerBotKey));
+	PUT_I("gui", ESPKey, static_cast<int>(GUI::ESPKey));
+	PUT_I("gui", AimButton, static_cast<int>(GUI::AimButton));
 
 	Out << "\n[text]\n";
 	PUT_S("text", AimbotBone, TextVars.AimbotBone);
@@ -487,6 +495,18 @@ void ConfigManager::LoadSettings()
 	int RefillKey = static_cast<int>(GUI::RefillLoadoutKey);
 	GetInt("gui.RefillLoadoutKey", RefillKey);
 	GUI::RefillLoadoutKey = static_cast<ImGuiKey>(RefillKey);
+
+	int TriggerKey = static_cast<int>(GUI::TriggerBotKey);
+	GetInt("gui.TriggerBotKey", TriggerKey);
+	GUI::TriggerBotKey = static_cast<ImGuiKey>(TriggerKey);
+
+	int EspKey = static_cast<int>(GUI::ESPKey);
+	GetInt("gui.ESPKey", EspKey);
+	GUI::ESPKey = static_cast<ImGuiKey>(EspKey);
+
+	int AimKey = static_cast<int>(GUI::AimButton);
+	GetInt("gui.AimButton", AimKey);
+	GUI::AimButton = static_cast<ImGuiKey>(AimKey);
 
 	GetString("text.AimbotBone", TextVars.AimbotBone);
 	GetString("text.SilentAimBone", TextVars.SilentAimBone);

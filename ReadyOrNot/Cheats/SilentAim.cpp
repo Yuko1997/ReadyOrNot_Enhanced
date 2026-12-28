@@ -69,7 +69,35 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 		if (GVars.World && GVars.World->VTable && Utils::IsValidActor(TargetActor))
 		{
 			const bool bForceBodyBone = (CVars.NonLethalBullets || CVars.KindGun);
-			const FName FinalBone = bForceBodyBone ? UKismetStringLibrary::Conv_StringToName(L"spine_2") : BoneName;
+			bool bIsHeadBone = (TextVars.SilentAimBone == "Head" || TextVars.SilentAimBone == "head" || TextVars.SilentAimBone == "neck_1");
+			const int32 HeadBoneCount = TargetChar->HeadBones.Num();
+			if (!bIsHeadBone && HeadBoneCount > 0 && HeadBoneCount < 64)
+			{
+				for (int32 i = 0; i < HeadBoneCount; ++i)
+				{
+					if (TargetChar->HeadBones[i].ComparisonIndex == BoneName.ComparisonIndex)
+					{
+						bIsHeadBone = true;
+						break;
+					}
+				}
+			}
+
+			FName FinalBone = bForceBodyBone ? UKismetStringLibrary::Conv_StringToName(L"spine_2") : BoneName;
+			if (!bForceBodyBone && bIsHeadBone && HeadBoneCount > 0 && HeadBoneCount < 64)
+			{
+				bool bInHeadBones = false;
+				for (int32 i = 0; i < HeadBoneCount; ++i)
+				{
+					if (TargetChar->HeadBones[i].ComparisonIndex == FinalBone.ComparisonIndex)
+					{
+						bInHeadBones = true;
+						break;
+					}
+				}
+				if (!bInHeadBones)
+					FinalBone = TargetChar->HeadBones[0];
+			}
 
 			const FVector TraceStart(
 				TargetLocation.X - DirUnit.X * 40.0,
@@ -158,20 +186,75 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 
 			if (bHitTarget)
 			{
+				if (HitResult.BoneName.ComparisonIndex != FinalBone.ComparisonIndex)
+				{
+					HitResult.Location.X = TargetLocation.X;
+					HitResult.Location.Y = TargetLocation.Y;
+					HitResult.Location.Z = TargetLocation.Z;
+					HitResult.ImpactPoint.X = TargetLocation.X;
+					HitResult.ImpactPoint.Y = TargetLocation.Y;
+					HitResult.ImpactPoint.Z = TargetLocation.Z;
+				}
 				HitResult.BoneName = FinalBone;
 				HitResult.MyBoneName = FinalBone;
 
 				g_LastSilentAimClientSeed.store(P->Seed, std::memory_order_release);
 				g_HasSilentAimClientSeed.store(true, std::memory_order_release);
 
-				const float BaseDmg = (Weapon->Damage > 1.0f) ? Weapon->Damage :
-					((Weapon->DefaultDamage > 1.0f) ? Weapon->DefaultDamage : 45.0f);
-				TSubclassOf<UDamageType> DmgType = Weapon->DamageType ? Weapon->DamageType : Weapon->DefaultDamageType;
+				const FAmmoTypeData& Ammo = Weapon->CurrentAmmoType;
+				const float AmmoDmg = Ammo.Damage;
+				const float WpnDmg = (Weapon->Damage > 1.0f) ? Weapon->Damage : Weapon->DefaultDamage;
+				const float BaseDmg = (AmmoDmg > 1.0f) ? AmmoDmg :
+					((Weapon->Damage > 1.0f) ? Weapon->Damage :
+					((Weapon->DefaultDamage > 1.0f) ? Weapon->DefaultDamage : 45.0f));
+				TSubclassOf<UDamageType> DmgType = Ammo.DamageTypeOverride
+					? Ammo.DamageTypeOverride
+					: (Weapon->DamageType ? Weapon->DamageType : Weapon->DefaultDamageType);
+
+				float BoneMult = 1.0f;
+				const std::string& BoneStr = TextVars.SilentAimBone;
+				if (bForceBodyBone)
+				{
+					BoneMult = (Ammo.UpperBodyDamageMultiplier > 0.01f) ? Ammo.UpperBodyDamageMultiplier : 1.0f;
+				}
+				else if (bIsHeadBone)
+				{
+					BoneMult = (Ammo.HeadDamageMultiplier > 0.01f) ? Ammo.HeadDamageMultiplier : 5.0f;
+				}
+				else if (BoneStr == "spine_2" || BoneStr == "spine_3" || BoneStr.rfind("clavicle", 0) == 0)
+				{
+					BoneMult = (Ammo.UpperBodyDamageMultiplier > 0.01f) ? Ammo.UpperBodyDamageMultiplier : 1.0f;
+				}
+				else if (BoneStr == "spine_1" || BoneStr == "pelvis")
+				{
+					BoneMult = (Ammo.LowerBodyDamageMultiplier > 0.01f) ? Ammo.LowerBodyDamageMultiplier : 1.0f;
+				}
+				else if (BoneStr.rfind("upperarm", 0) == 0 || BoneStr.rfind("lowerarm", 0) == 0)
+				{
+					BoneMult = (Ammo.ArmDamageMultiplier > 0.01f) ? Ammo.ArmDamageMultiplier : 1.0f;
+				}
+				else if (BoneStr.rfind("hand", 0) == 0)
+				{
+					BoneMult = (Ammo.HandDamageMultiplier > 0.01f) ? Ammo.HandDamageMultiplier : 1.0f;
+				}
+				else if (BoneStr.rfind("thigh", 0) == 0 || BoneStr.rfind("calf", 0) == 0)
+				{
+					BoneMult = (Ammo.LegDamageMultiplier > 0.01f) ? Ammo.LegDamageMultiplier : 1.0f;
+				}
+				else if (BoneStr.rfind("foot", 0) == 0)
+				{
+					BoneMult = (Ammo.FootDamageMultiplier > 0.01f) ? Ammo.FootDamageMultiplier : 1.0f;
+				}
+
+				const uint8 Pellets = (Ammo.ProjectileCount > 1 && Ammo.ProjectileCount <= 16) ? Ammo.ProjectileCount : 1;
+				float FinalDmgLog = BaseDmg;
+				const float TargetHp = TargetChar->GetCurrentHealth();
 
 				const char* ModeStr = "Hitscan";
 				if (CVars.KindGun)
 				{
 					ModeStr = "KindGun";
+					FinalDmgLog = 1.0f;
 					HitResult.TraceStart.X = MuzzleLocation.X;
 					HitResult.TraceStart.Y = MuzzleLocation.Y;
 					HitResult.TraceStart.Z = MuzzleLocation.Z;
@@ -191,13 +274,13 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 				else if (CVars.NonLethalBullets)
 				{
 					ModeStr = "NonLethal";
+					FinalDmgLog = 0.0f;
 					HitResult.TraceStart.X = MuzzleLocation.X;
 					HitResult.TraceStart.Y = MuzzleLocation.Y;
 					HitResult.TraceStart.Z = MuzzleLocation.Z;
 					HitResult.Distance = static_cast<float>(Dist);
 					if (!TargetChar->IsDeadOrUnconscious() && !TargetChar->IsIncapacitated())
 					{
-						const float CurHp = TargetChar->GetCurrentHealth();
 						float MaxHp = 0.0f;
 						float IncapMult = 0.0f;
 						if (TargetChar->CharacterHealth && !IsBadReadPtr(TargetChar->CharacterHealth, sizeof(void*)))
@@ -207,12 +290,13 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 						}
 						const float Threshold = (IncapMult > 1.0f && MaxHp > 0.0f) ? (MaxHp / IncapMult) : 15.0f;
 						const float SafeIncapHp = (Threshold > 6.0f) ? (Threshold * 0.5f) : 2.0f;
-						if (CurHp > SafeIncapHp + 1.0f)
+						if (TargetHp > SafeIncapHp + 1.0f)
 						{
-							const float MaxSafeDmg = CurHp - SafeIncapHp;
+							const float MaxSafeDmg = TargetHp - SafeIncapHp;
 							const float SafeDmg = (MaxSafeDmg < BaseDmg) ? MaxSafeDmg : BaseDmg;
 							if (SafeDmg >= 0.5f)
 							{
+								FinalDmgLog = SafeDmg;
 								GVars.ReadyOrNotChar->Server_ApplyPointDamage(
 									TargetChar, SafeDmg, DirUnit, HitResult,
 									GVars.PlayerController, Weapon, DmgType);
@@ -223,12 +307,16 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 				else if (SilentAimSettings.MagicBullet)
 				{
 					ModeStr = "MagicBullet";
+					float MagicDmg = BaseDmg * BoneMult * static_cast<float>(Pellets);
+					if (!bForceBodyBone && bIsHeadBone && AmmoDmg <= 1.0f && MagicDmg < 220.0f)
+						MagicDmg = 220.0f;
+					FinalDmgLog = MagicDmg;
 					HitResult.TraceStart.X = MagicSpawnLoc.X;
 					HitResult.TraceStart.Y = MagicSpawnLoc.Y;
 					HitResult.TraceStart.Z = MagicSpawnLoc.Z;
 					HitResult.Distance = static_cast<float>(OffsetCm);
 					GVars.ReadyOrNotChar->Server_ApplyPointDamage(
-						TargetChar, BaseDmg, DirUnit, HitResult,
+						TargetChar, MagicDmg, DirUnit, HitResult,
 						GVars.PlayerController, Weapon, DmgType);
 				}
 				else
@@ -247,9 +335,10 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 						Weapon->DesiredAmmoType, P->Seed);
 				}
 
-				DX12::Log("[SilentAim][Client] hit target=%p bone=%s dist=%.1f seed=%d mode=%s synth=%d",
+				DX12::Log("[SilentAim][Client] hit target=%p bone=%s hp=%.1f ammoDmg=%.1f wpnDmg=%.1f mult=%.2f pellets=%u finalDmg=%.1f dist=%.1f seed=%d mode=%s synth=%d",
 					(void*)TargetChar,
 					bForceBodyBone ? "spine_2" : TextVars.SilentAimBone.c_str(),
+					TargetHp, AmmoDmg, WpnDmg, BoneMult, (unsigned)Pellets, FinalDmgLog,
 					Dist, P->Seed, ModeStr, (int)bSynthesized);
 			}
 		}

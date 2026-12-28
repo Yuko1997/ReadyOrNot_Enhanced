@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "Engine.h"
+#include "EngineHooks.h"
+#include "OverlayWindow.h"
 #include "DX12Backend.hpp"
 
 using tProcessEvent = void(*)(const UObject*, UFunction*, void*);
@@ -15,6 +17,8 @@ using tGetFriendPersonaName = const char*(__fastcall*)(void* Self, uint64_t Stea
 tGetFriendPersonaName oGetFriendPersonaName = nullptr;
 
 static uint64_t g_LocalSteamId = 0;
+static std::mutex g_OriginalSteamNameMutex;
+static std::string g_OriginalSteamPersonaName;
 
 extern std::atomic<bool> Cleaning;
 extern std::atomic<int> g_ProcessEventCount;
@@ -145,7 +149,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 {
 	ProcessEventScope Scope(g_ProcessEventCount);
 	static thread_local bool bInsideHook = false;
-	if (!Object || !Function || Cleaning.load() || bInsideHook || Utils::bIsLoading) {
+	if (!Object || !Function || Cleaning.load() || bInsideHook || OverlayWindow::IsOverlayThread()) {
 		if (oProcessEvent) oProcessEvent(Object, Function, Params);
 		return;
 	}
@@ -153,10 +157,61 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 	bInsideHook = true;
 
 	try {
+		static std::atomic<DWORD> g_GameThreadId{ 0 };
+		static std::atomic<uint64_t> g_LastGameTickMs{ 0 };
+
+		const DWORD CurTid = GetCurrentThreadId();
+		const bool bIsKnownGameThreadObj =
+			Object->IsA(APlayerController::StaticClass()) ||
+			Object->IsA(AHUD::StaticClass()) ||
+			Object->IsA(AGameStateBase::StaticClass()) ||
+			Object->IsA(APlayerCameraManager::StaticClass());
+		if (bIsKnownGameThreadObj)
+		{
+			g_GameThreadId.store(CurTid, std::memory_order_relaxed);
+		}
+
+		const bool bIsGameThread = (CurTid == g_GameThreadId.load(std::memory_order_relaxed));
+		if (bIsGameThread)
+		{
+			bool bIsDrawHUD = false;
+			const int32 DrawHudIdx = g_ReceiveDrawHUDNameIdx.load(std::memory_order_relaxed);
+			if (DrawHudIdx != 0)
+			{
+				if (Function->Name.ComparisonIndex == DrawHudIdx && Object->IsA(AHUD::StaticClass()))
+					bIsDrawHUD = true;
+			}
+			else if (Object->IsA(AHUD::StaticClass()))
+			{
+				const std::string FuncName = Function->GetName();
+				if (FuncName.find("ReceiveDrawHUD") != std::string::npos)
+				{
+					g_ReceiveDrawHUDNameIdx.store(Function->Name.ComparisonIndex, std::memory_order_relaxed);
+					bIsDrawHUD = true;
+				}
+			}
+
+			const uint64_t NowMs = GetTickCount64();
+			const uint64_t LastTickMs = g_LastGameTickMs.load(std::memory_order_relaxed);
+			if (bIsDrawHUD || (NowMs - LastTickMs) >= 8)
+			{
+				g_LastGameTickMs.store(NowMs, std::memory_order_relaxed);
+				TickGameThreadFrame(bIsDrawHUD);
+			}
+		}
+
+		if (Utils::bIsLoading.load())
+		{
+			bInsideHook = false;
+			if (oProcessEvent) oProcessEvent(Object, Function, Params);
+			return;
+		}
+
 		const bool bHasActions = g_HasPendingGameThreadActions.load(std::memory_order_acquire);
 		const bool bHasEvidence = g_HasPendingEvidence.load(std::memory_order_acquire);
 		const bool bHasArrests = g_HasPendingArrests.load(std::memory_order_acquire);
-		if ((bHasActions || bHasEvidence || bHasArrests) &&
+		const bool bHasReports = g_HasPendingReports.load(std::memory_order_acquire);
+		if (bIsGameThread && (bHasActions || bHasEvidence || bHasArrests || bHasReports) &&
 			(Object == GVars.PlayerController || Object == GVars.ReadyOrNotChar || Object == GVars.GameState ||
 			 Object->IsA(APlayerController::StaticClass()) || Object->IsA(AHUD::StaticClass())))
 		{
@@ -170,6 +225,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 				if (bHasActions) Cheats::FlushGameThreadActions();
 				if (bHasEvidence) Cheats::TickPendingEvidence();
 				if (bHasArrests) Cheats::TickPendingArrests();
+				if (bHasReports) Cheats::TickPendingReports();
 			}
 		}
 
@@ -210,25 +266,6 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 						P->bLowReady = false;
 						P->bUp = false;
 					}
-				}
-			}
-		}
-
-		if (CVars.ESP)
-		{
-			const int32 DrawHudIdx = g_ReceiveDrawHUDNameIdx.load(std::memory_order_relaxed);
-			if (DrawHudIdx != 0)
-			{
-				if (Function->Name.ComparisonIndex == DrawHudIdx && Object->IsA(AHUD::StaticClass()))
-					Cheats::CaptureESPOnGameThread();
-			}
-			else if (Object->IsA(AHUD::StaticClass()))
-			{
-				const std::string FuncName = Function->GetName();
-				if (FuncName.find("ReceiveDrawHUD") != std::string::npos)
-				{
-					g_ReceiveDrawHUDNameIdx.store(Function->Name.ComparisonIndex, std::memory_order_relaxed);
-					Cheats::CaptureESPOnGameThread();
 				}
 			}
 		}
@@ -707,7 +744,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 								}
 							}
 
-							NewTracer.CreationTime = ImGui::GetTime();
+							NewTracer.CreationTime = GetMonotonicTimeSeconds();
 							NewTracer.bClosed = bHitSolid;
 
 							std::lock_guard<std::mutex> lock(TracerMutex);
@@ -791,6 +828,35 @@ const char* __fastcall hkGetFriendPersonaName(void* Self, uint64_t SteamIdFriend
 	return oGetFriendPersonaName ? oGetFriendPersonaName(Self, SteamIdFriend) : "";
 }
 
+namespace
+{
+	bool SafeReadSteamPersonaName(tGetPersonaName Fn, void* Friends, char* OutBuf, size_t BufSize)
+	{
+		if (!Fn || !Friends || !OutBuf || BufSize == 0)
+			return false;
+		OutBuf[0] = '\0';
+		__try
+		{
+			const char* RealName = Fn(Friends);
+			if (!RealName || IsBadReadPtr(RealName, 1) || RealName[0] == '\0')
+				return false;
+			strncpy_s(OutBuf, BufSize, RealName, _TRUNCATE);
+			return OutBuf[0] != '\0';
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			OutBuf[0] = '\0';
+			return false;
+		}
+	}
+}
+
+std::string Hooks::GetOriginalSteamPersonaName()
+{
+	std::lock_guard<std::mutex> Lock(g_OriginalSteamNameMutex);
+	return g_OriginalSteamPersonaName;
+}
+
 bool Hooks::HookSteamPersonaName()
 {
 	HMODULE hSteam = GetModuleHandleA("steam_api64.dll");
@@ -833,6 +899,17 @@ bool Hooks::HookSteamPersonaName()
 
 	void* GetPersonaTarget = FriendsVTable[0];
 	void* GetFriendPersonaTarget = FriendsVTable[7];
+
+	if (GetPersonaTarget)
+	{
+		char OriginalBuf[128] = {};
+		if (SafeReadSteamPersonaName(reinterpret_cast<tGetPersonaName>(GetPersonaTarget), Friends, OriginalBuf, sizeof(OriginalBuf)))
+		{
+			std::lock_guard<std::mutex> Lock(g_OriginalSteamNameMutex);
+			if (g_OriginalSteamPersonaName.empty())
+				g_OriginalSteamPersonaName = OriginalBuf;
+		}
+	}
 
 	MH_STATUS c0 = MH_ERROR_DISABLED, e0 = MH_ERROR_DISABLED;
 	if (GetPersonaTarget)

@@ -95,7 +95,7 @@ flowchart LR
 | `Server_SetCustomization(const FSavedCustomization&, bool bForceLiveUpdate)` | 局内实时换装 |
 | `Server_SetLoadout(const FSavedLoadout&)` | 设置配装 |
 | `Server_SetReady2(bool bIsReady, const FSavedLoadout&, const FSavedCustomization&)` | 准备并同步配装/外观 |
-| `Server_SetPlayerName(FName NewPlayerName)` | 设置玩家名称（受房主校验约束） |
+| `Server_SetPlayerName(FName NewPlayerName)` | 设置玩家名称（联机有效：`_Validate` 恒为 `true`，服务端截断至 30 UTF-16 字符并写入 `Net`/`RepNotify` 的 `PlayerNamePrivate` 同步全队） |
 | `Server_SetVoiceType(EVoiceType)` | 切换角色声线 |
 | `Server_SendUnlockedDLC(EGameVersionRestriction Dlc)` | 同步已解锁 DLC 标志 |
 | `Server_PushToTalk(bool)` | 按键说话状态 |

@@ -4,15 +4,23 @@ bool Init = false;
 
 void Cheats::Aimbot()
 {
-	if (!CVars.Aimbot || Utils::bIsLoading) return;
-
-	if (AimbotSettings.DrawFOV)
-		Utils::DrawFOV(AimbotSettings.MaxFOV, AimbotSettings.FOVThickness);
-
-	if (!GVars.POV || !GVars.PlayerController || !GVars.Level || !GVars.ReadyOrNotChar) return;
-
-	if (AimbotSettings.RequireKeyHeld && !AimbotKeyDown)
+	if (!CVars.Aimbot || Utils::bIsLoading)
+	{
+		Cheats::SetAimbotSnapLineTarget(false, FVector{});
 		return;
+	}
+
+	if (!GVars.POV || !GVars.PlayerController || !GVars.Level || !GVars.ReadyOrNotChar)
+	{
+		Cheats::SetAimbotSnapLineTarget(false, FVector{});
+		return;
+	}
+
+	if (AimbotSettings.RequireKeyHeld && !AimbotKeyDown.load(std::memory_order_relaxed))
+	{
+		Cheats::SetAimbotSnapLineTarget(false, FVector{});
+		return;
+	}
 
 	AActor* Target = Utils::GetBestTarget(
 		GVars.PlayerController,
@@ -27,7 +35,11 @@ void Cheats::Aimbot()
 		AimbotSettings.ExcludeTargetSuspects
 	);
 
-	if (!Target) return;
+	if (!Target)
+	{
+		Cheats::SetAimbotSnapLineTarget(false, FVector{});
+		return;
+	}
 
 	static std::string CachedBoneString = "";
 	static FName CachedBoneName;
@@ -38,16 +50,22 @@ void Cheats::Aimbot()
 	}
 
 	FVector CameraPos = GVars.POV->Location;
-	if (!((AReadyOrNotCharacter*)Target)->Mesh) return;
+	if (!((AReadyOrNotCharacter*)Target)->Mesh)
+	{
+		Cheats::SetAimbotSnapLineTarget(false, FVector{});
+		return;
+	}
 	FVector TargetPos = ((AReadyOrNotCharacter*)Target)->Mesh->GetBoneTransform(CachedBoneName, ERelativeTransformSpace::RTS_World).Translation;
 
 	double Dist = CameraPos.GetDistanceToInMeters(TargetPos);
 
 	if (AimbotSettings.MinDistance > Dist || Dist > AimbotSettings.MaxDistance)
+	{
+		Cheats::SetAimbotSnapLineTarget(false, FVector{});
 		return;
+	}
 
-	if (AimbotSettings.DrawArrow)
-		Utils::DrawSnapLine(TargetPos, AimbotSettings.ArrowThickness);
+	Cheats::SetAimbotSnapLineTarget(AimbotSettings.DrawArrow, TargetPos);
 
 	FVector AngleDiff = {
 	TargetPos.X - CameraPos.X,

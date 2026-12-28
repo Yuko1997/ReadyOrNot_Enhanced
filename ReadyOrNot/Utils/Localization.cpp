@@ -78,13 +78,13 @@ namespace Localization
         AddString("GODMODE", "GodMode", (const char*)u8"无敌模式 (GodMode)");
         AddString("AIMBOT", "Aimbot", (const char*)u8"自瞄 (Aimbot)");
         AddString("SILENT_AIM", "Silent Aim", (const char*)u8"静默自瞄 (Silent Aim)");
-        AddString("NOT_PERFECT_YET_USE_WITH_CAUTION", "Not perfect yet, use with caution.", (const char*)u8"尚不完善，请谨慎使用。");
+        AddString("SILENT_AIM_WARNING", "Overly violent, use with caution.", (const char*)u8"过于暴力，请谨慎使用");
         AddString("ESP", "ESP", (const char*)u8"透视 (ESP)");
         AddString("SPEED", "Speed", (const char*)u8"移动速度");
         AddString("ENABLE_SPEED", "Enable Speed", (const char*)u8"开启速度修改");
         AddString("FOV", "FOV", (const char*)u8"视野 (FOV)");
         AddString("CUSTOM_PLAYER_NAME", "Custom In-Game ID", (const char*)u8"自定义游戏中ID");
-        AddString("CUSTOM_PLAYER_NAME_TOOLTIP", "Overrides your in-game display name (PlayerState name). Supports UTF-8/Chinese, persists across map transitions, and restores your original name when disabled.", (const char*)u8"修改你的游戏内显示名称（PlayerState 昵称）。支持中英文，切图自动保持，关闭后自动恢复原 ID。");
+        AddString("CUSTOM_PLAYER_NAME_TOOLTIP", "Overrides your in-game display name (PlayerState name) and syncs to teammates in multiplayer (max 30 characters). Persists across map transitions and restores your original name when disabled.", (const char*)u8"修改你的游戏内显示名称（PlayerState 昵称），联机时会同步给全队（最多 30 个字符）。支持中英文，切图自动保持，关闭后自动恢复原 ID。");
         AddString("CUSTOM_PLAYER_NAME_INPUT", "New ID", (const char*)u8"自定义ID");
         AddString("APPLY_CUSTOM_NAME", "Apply ID", (const char*)u8"应用ID");
         AddString("RESTORE_ORIGINAL_NAME", "Restore Original", (const char*)u8"恢复原ID");
@@ -117,6 +117,9 @@ namespace Localization
         AddString("SURRENDER_ALL_CIVILIANS", "Surrender All Civilians", (const char*)u8"降伏所有平民");
         AddString("ARREST_ALL_CIVILIANS", "Arrest All Civilians", (const char*)u8"逮捕所有平民");
         AddString("COLLECT_ALL_EVIDENCE", "Collect All Evidence", (const char*)u8"收集所有证据");
+        AddString("COLLECT_ALL_EVIDENCE_TOOLTIP", "Host directly marks dropped weapon evidence as collected; Client submits Server_Interact RPCs one by one (pending server distance check).", (const char*)u8"房主直接安全标记掉落武器证据为已收集；客户机会逐个发送 Server_Interact RPC（是否生效取决于房主端校验，请结合日志实测）。");
+        AddString("REPORT_ALL_TO_TOC", "Report All to TOC", (const char*)u8"一键远程上报 TOC");
+        AddString("REPORT_ALL_TO_TOC_TOOLTIP", "Remotely reports all unreported downed/arrested characters and active mission reportables to TOC in throttled batches via Server_ReportToTOC (works for host; client pending server check).", (const char*)u8"通过 Server_ReportToTOC 分帧远程上报所有未上报的失能/死亡/已逮捕角色与可上报任务目标（房主可用，客户机待实测）。");
         AddString("AUTO_WIN", "Auto Win", (const char*)u8"自动获胜");
         AddString("UNLOCK_ALL_DOORS", "Unlock All Doors", (const char*)u8"解锁所有门");
         AddString("BULLET_TIME", "Bullet Time", (const char*)u8"子弹时间");
@@ -225,6 +228,10 @@ namespace Localization
         AddString("AUTO_SAVE_SETTINGS", "Auto Save Settings", (const char*)u8"自动保存设置");
         AddString("SAVE_ACTIVE_FEATURES_STATE", "Save Active Features State", (const char*)u8"保存已启用的功能状态");
         AddString("KEYBINDS", "Keybinds", (const char*)u8"按键绑定");
+        AddString("KEYBIND_PRESS_ANY_KEY", "Press any key...", (const char*)u8"按下任意按键...");
+        AddString("KEYBIND_PRESS_ESCAPE_TO_CANCEL", "Press Escape to cancel binding.", (const char*)u8"按 Esc 取消绑定。");
+        AddString("KEYBIND_NONE", "None", (const char*)u8"未设置");
+        AddString("KEYBIND_CLEAR", "Clear Binding", (const char*)u8"清除绑定");
         AddString("TRIGGERBOT_KEY", "TriggerBot Key", (const char*)u8"选择自动射击按键");
         AddString("ESP_KEY", "ESP Key", (const char*)u8"选择透视按键");
         AddString("REFILL_LOADOUT_KEY", "Refill Loadout Key", (const char*)u8"重刷配装按键");

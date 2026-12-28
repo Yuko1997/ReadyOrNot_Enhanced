@@ -1,5 +1,10 @@
 #pragma once
 #include <atomic>
+
+namespace OverlayWindow
+{
+	void GetOverlaySize(float& outW, float& outH);
+}
 // Core utility types and constants
 void cerrf(const char* Format, ...);
 struct Colors
@@ -190,9 +195,12 @@ struct Variables
 			this->POV = nullptr;
 		}
 
-		// Update Screen size
-		if (ImGui::GetCurrentContext())
-			ScreenSize = ImGui::GetIO().DisplaySize;
+		// Update Screen size (thread-safe; never touch ImGui from GameThread)
+		float OverlayW = 0.0f;
+		float OverlayH = 0.0f;
+		OverlayWindow::GetOverlaySize(OverlayW, OverlayH);
+		if (OverlayW > 0.0f && OverlayH > 0.0f)
+			ScreenSize = ImVec2(OverlayW, OverlayH);
 	}
 } inline GVars;
 
