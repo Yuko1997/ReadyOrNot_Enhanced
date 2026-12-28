@@ -106,6 +106,8 @@ namespace Localization
         AddString("INCREASE_FIRERATE", "Increase FireRate", (const char*)u8"增加射速");
         AddString("SHOOT_FROM_RETICLE", "Shoot from Reticle", (const char*)u8"准星处射击");
         AddString("ADD_MAGAZINE", "Add Magazine", (const char*)u8"添加弹匣");
+        AddString("REFILL_LOADOUT", "Refill Loadout (Tactical)", (const char*)u8"重刷配装 (补充战术道具)");
+        AddString("REFILL_LOADOUT_TOOLTIP", "Calls Server_AttemptEquipNewLoadout with your current loadout to refill grenades, C2, wedges, and tactical items.", (const char*)u8"调用 Server_AttemptEquipNewLoadout 重刷当前配装以补充手雷、C2、门楔与战术道具（联机客户机实验性功能）。");
         AddString("TRIGGERBOT", "TriggerBot", (const char*)u8"自动射击 (TriggerBot)");
         AddString("WORLD", "World", (const char*)u8"世界");
         AddString("KILL_ALL_SUSPECTS", "Kill All Suspects", (const char*)u8"杀死所有嫌疑人");
@@ -120,6 +122,8 @@ namespace Localization
         AddString("BULLET_TIME", "Bullet Time", (const char*)u8"子弹时间");
         AddString("FORCE_OFFICIAL_SCORE", "Official Score Patch", (const char*)u8"官方计分补丁 (绕过Mod标记)");
         AddString("FORCE_OFFICIAL_SCORE_TOOLTIP", "Patches AScoringManager, AReadyOrNotPlayerController, UCommanderProfile, and ModdedLevelDataAssets to bypass Modded session flags. Level end screen might still show modded, but it counts as official.", (const char*)u8"修补 AScoringManager、AReadyOrNotPlayerController、UCommanderProfile 与 ModdedLevelDataAssets 以绕过 Mod 标记。结算界面可能仍显示 Modded，但会按官方成绩计分。");
+        AddString("FULL_SCORE_ON_KILL", "Full Score on Suspect Kill", (const char*)u8"击毙嫌疑人满分");
+        AddString("FULL_SCORE_ON_KILL_TOOLTIP", "Awards full live-arrest score (35/35) and revokes suspect force penalties even when suspects are killed or incapacitated. (Solo / Host only)", (const char*)u8"击毙或使嫌疑人失能时依然给予活捉满分（35/35），并撤销对该嫌疑人的武力扣分。（仅单人/房主有效）");
         AddString("LOBBY_WEAPONS", "Lobby Weapons", (const char*)u8"警局内使用武器开火");
         AddString("LOBBY_WEAPONS_TOOLTIP", "Unlocks weapon usage and disables forced low-ready volumes inside the police station / lobby.", (const char*)u8"解除警局/大厅内的装备与开火限制，并禁用强制低姿持枪区域。");
         AddString("MISC", "Misc", (const char*)u8"杂项");
@@ -223,6 +227,7 @@ namespace Localization
         AddString("KEYBINDS", "Keybinds", (const char*)u8"按键绑定");
         AddString("TRIGGERBOT_KEY", "TriggerBot Key", (const char*)u8"选择自动射击按键");
         AddString("ESP_KEY", "ESP Key", (const char*)u8"选择透视按键");
+        AddString("REFILL_LOADOUT_KEY", "Refill Loadout Key", (const char*)u8"重刷配装按键");
         AddString("AIM_KEY", "Aim Key", (const char*)u8"选择锁定目标按键");
         AddString("SECRET_FEATURES", "Secret Features", (const char*)u8"秘密功能 (Secret Features)");
         AddString("THIS_OPTION_IS_FOR_DEVELOPMENT_ONLY", "This option is for development only.", (const char*)u8"此选项仅供开发使用。");

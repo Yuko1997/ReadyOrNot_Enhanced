@@ -129,6 +129,7 @@ struct CVarsstruct
 	bool CustomPlayerName = false;
 	bool CustomArmourSlots = false;
 	int ArmourSlots = 25;
+	bool FullScoreOnKill = false;
 } inline CVars;
 
 inline constexpr float kKindGunHealthBuffer = 2000.0f;
@@ -194,9 +195,11 @@ struct Cheats
 	static void SyncCustomPlayerNameBuffer();
 	static bool CopyCustomPlayerNameUtf8(char* OutBuf, size_t BufSize);
 	static void UpdateCustomArmourSlots();
+	static void UpdateFullScoreOnKill();
 	static void SetPlayerSpeed();
 	static void SilentAim(void* Params, bool bIsServerOnFire = false, ABaseMagazineWeapon* Weapon = nullptr);
 	static void AddMag();
+	static void RefillLoadout();
 	static void ArrestAll(ETeam Team); // Arrest all of a specific team
 	static void KillAll(ETeam Team);   // Kill all of a specific team
 	static void DrawReticle();

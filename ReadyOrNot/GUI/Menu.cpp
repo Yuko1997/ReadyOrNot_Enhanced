@@ -12,6 +12,7 @@ namespace GUI
     bool ShowMenu = true;
     ImGuiKey TriggerBotKey = ImGuiKey_None;
     ImGuiKey ESPKey = ImGuiKey_None;
+    ImGuiKey RefillLoadoutKey = ImGuiKey_None;
     ImGuiKey AimButton = ImGuiKey_None;
 }
 
@@ -190,6 +191,10 @@ void GUI::RenderMenu()
 			if (ImGui::Button(Localization::T("ADD_MAGAZINE")))
 				Cheats::AddMag();
 
+			if (ImGui::Button(Localization::T("REFILL_LOADOUT")))
+				Cheats::EnqueueGameThreadAction([]() { Cheats::RefillLoadout(); });
+			AddDefaultTooltip(Localization::T("REFILL_LOADOUT_TOOLTIP"));
+
 			ImGui::Checkbox(Localization::T("TRIGGERBOT"), &CVars.TriggerBot);
 
 			if (ImGui::Checkbox(Localization::T("NON_LETHAL_BULLETS"), &CVars.NonLethalBullets) && CVars.NonLethalBullets)
@@ -247,6 +252,9 @@ void GUI::RenderMenu()
 
 			ImGui::Checkbox(Localization::T("FORCE_OFFICIAL_SCORE"), &CVars.ForceOfficialScore);
 			AddDefaultTooltip(Localization::T("FORCE_OFFICIAL_SCORE_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("FULL_SCORE_ON_KILL"), &CVars.FullScoreOnKill);
+			AddDefaultTooltip(Localization::T("FULL_SCORE_ON_KILL_TOOLTIP"));
 
 			ImGui::Checkbox(Localization::T("LOBBY_WEAPONS"), &CVars.LobbyWeapons);
 			AddDefaultTooltip(Localization::T("LOBBY_WEAPONS_TOOLTIP"));
@@ -539,6 +547,30 @@ void GUI::RenderMenu()
 						bool isSelected = (ESPKey == current);
 						if (ImGui::Selectable(keyName, isSelected))
 							ESPKey = current;
+
+						if (isSelected)
+							ImGui::SetItemDefaultFocus();
+					}
+					ImGui::EndCombo();
+				}
+
+				const char* RefillPreview = (RefillLoadoutKey == ImGuiKey_None) ? "None" : ImGui::GetKeyName(RefillLoadoutKey);
+				if (!RefillPreview) RefillPreview = "None";
+
+				if (ImGui::BeginCombo(Localization::T("REFILL_LOADOUT_KEY"), RefillPreview))
+				{
+					if (ImGui::Selectable("None", RefillLoadoutKey == ImGuiKey_None))
+						RefillLoadoutKey = ImGuiKey_None;
+
+					for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
+					{
+						ImGuiKey current = static_cast<ImGuiKey>(key);
+						const char* keyName = ImGui::GetKeyName(current);
+						if (!keyName || !*keyName) continue;
+
+						bool isSelected = (RefillLoadoutKey == current);
+						if (ImGui::Selectable(keyName, isSelected))
+							RefillLoadoutKey = current;
 
 						if (isSelected)
 							ImGui::SetItemDefaultFocus();

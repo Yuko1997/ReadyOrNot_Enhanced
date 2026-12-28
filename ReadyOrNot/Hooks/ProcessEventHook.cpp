@@ -30,6 +30,26 @@ namespace
 		std::atomic<int>& Counter;
 	};
 
+	bool SafeLocalHasAuthority()
+	{
+		__try
+		{
+			UWorld* LiveWorld = UWorld::GetWorld();
+			if (!LiveWorld || LiveWorld != GVars.World)
+				return false;
+
+			APlayerController* PC = GVars.PlayerController;
+			if (!PC || !Utils::IsValidActor(PC))
+				return false;
+
+			return PC->Role == ENetRole::ROLE_Authority;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+	}
+
 	void* FindIsInLobbyFiringRangeAddr()
 	{
 		const uint8_t* Base = reinterpret_cast<const uint8_t*>(InSDKUtils::GetImageBase());
@@ -258,9 +278,9 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 
 		if (CVars.SilentAim && g_HasSilentAimClientSeed.load(std::memory_order_acquire) &&
 			Function->Name.ComparisonIndex != 0 && Params &&
-			!(GVars.PlayerController && GVars.PlayerController->HasAuthority()) &&
 			Object->IsA(ABaseMagazineWeapon::StaticClass()) &&
-			static_cast<const ABaseMagazineWeapon*>(Object)->Owner == GVars.ReadyOrNotChar)
+			static_cast<const ABaseMagazineWeapon*>(Object)->Owner == GVars.ReadyOrNotChar &&
+			!SafeLocalHasAuthority())
 		{
 			if (Function->GetName() == "Server_HitscanHit")
 			{
@@ -276,7 +296,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 		if ((CVars.NonLethalBullets || CVars.KindGun) && Function->Name.ComparisonIndex != 0 && Params)
 		{
 			const bool bKindGun = CVars.KindGun;
-			const bool bHasAuthority = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+			const bool bHasAuthority = SafeLocalHasAuthority();
 			const std::string FuncName = Function->GetName();
 
 			if (!bHasAuthority && FuncName == "Server_HitscanHit" &&
@@ -505,7 +525,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 								else
 								{
 									P->BaseDamage = 0.0f;
-									if (GVars.PlayerController && GVars.PlayerController->HasAuthority())
+									if (SafeLocalHasAuthority())
 										Target->Incapacitate();
 									else
 										Target->Server_Incapacitate();

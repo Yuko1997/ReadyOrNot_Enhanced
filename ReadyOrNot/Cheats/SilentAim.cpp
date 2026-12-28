@@ -31,7 +31,16 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 
 	auto* TargetChar = static_cast<AReadyOrNotCharacter*>(TargetActor);
 	if (!TargetChar->Mesh) return;
+
 	FVector TargetLocation = TargetChar->Mesh->GetBoneTransform(BoneName, ERelativeTransformSpace::RTS_World).Translation;
+	const FVector ActorLoc = TargetChar->K2_GetActorLocation();
+	const double BoneLenSq = TargetLocation.X * TargetLocation.X + TargetLocation.Y * TargetLocation.Y + TargetLocation.Z * TargetLocation.Z;
+	const double BoneOffset = ActorLoc.GetDistanceTo(TargetLocation);
+	if (BoneLenSq < 1.0 || BoneOffset > 300.0)
+	{
+		const bool bIsHead = (TextVars.SilentAimBone == "Head" || TextVars.SilentAimBone == "head" || TextVars.SilentAimBone == "neck_1");
+		TargetLocation = FVector(ActorLoc.X, ActorLoc.Y, ActorLoc.Z + (bIsHead ? 65.0 : 40.0));
+	}
 
 	const FVector MuzzleLocation = bIsServerOnFire ?
 		static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams)->SpawnLoc :
@@ -44,48 +53,75 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 
 	const FVector DirUnit(DirectionVec.X / Dist, DirectionVec.Y / Dist, DirectionVec.Z / Dist);
 	const FRotator AimRot = UKismetMathLibrary::Conv_VectorToRotator(DirUnit);
+	const double OffsetCm = (Dist > 1.0) ? ((Dist * 0.5 < 12.0) ? (Dist * 0.5) : 12.0) : 0.0;
+	const FVector MagicSpawnLoc(
+		TargetLocation.X - DirUnit.X * OffsetCm,
+		TargetLocation.Y - DirUnit.Y * OffsetCm,
+		TargetLocation.Z - DirUnit.Z * OffsetCm);
 
 	if (bIsServerOnFire && Weapon && GVars.PlayerController && !GVars.PlayerController->HasAuthority())
 	{
 		auto* P = static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams);
 		P->Direction = AimRot;
+		if (SilentAimSettings.MagicBullet)
+			P->SpawnLoc = MagicSpawnLoc;
 
 		if (GVars.World && GVars.World->VTable && Utils::IsValidActor(TargetActor))
 		{
+			const bool bForceBodyBone = (CVars.NonLethalBullets || CVars.KindGun);
+			const FName FinalBone = bForceBodyBone ? UKismetStringLibrary::Conv_StringToName(L"spine_2") : BoneName;
+
 			const FVector TraceStart(
-				TargetLocation.X - DirUnit.X * 25.0,
-				TargetLocation.Y - DirUnit.Y * 25.0,
-				TargetLocation.Z - DirUnit.Z * 25.0);
+				TargetLocation.X - DirUnit.X * 40.0,
+				TargetLocation.Y - DirUnit.Y * 40.0,
+				TargetLocation.Z - DirUnit.Z * 40.0);
 			const FVector TraceEnd(
-				TargetLocation.X + DirUnit.X * 25.0,
-				TargetLocation.Y + DirUnit.Y * 25.0,
-				TargetLocation.Z + DirUnit.Z * 25.0);
+				TargetLocation.X + DirUnit.X * 40.0,
+				TargetLocation.Y + DirUnit.Y * 40.0,
+				TargetLocation.Z + DirUnit.Z * 40.0);
 
 			TArray<AActor*> IgnoreActors;
 			IgnoreActors.Add(GVars.ReadyOrNotChar);
 
-			auto IsHitOnTarget = [TargetActor](const FHitResult& Hit) -> bool
+			auto PickBestTargetHit = [TargetActor, TargetChar](const TArray<FHitResult>& Hits, FHitResult& OutBest) -> bool
 			{
-				AActor* HitActor = Hit.HitObjectHandle.Actor.Get();
-				if (HitActor == TargetActor)
-					return true;
-				if (UPrimitiveComponent* Comp = Hit.Component.Get())
-					return Comp->GetOwner() == TargetActor;
-				return false;
+				bool bFoundAny = false;
+				const int32 Count = Hits.Num();
+				for (int32 i = 0; i < Count; ++i)
+				{
+					const FHitResult& Hit = Hits[i];
+					AActor* HitActor = Hit.HitObjectHandle.Actor.Get();
+					UPrimitiveComponent* Comp = Hit.Component.Get();
+					if (HitActor != TargetActor && (!Comp || Comp->GetOwner() != TargetActor))
+						continue;
+
+					if (Comp == TargetChar->Mesh)
+					{
+						OutBest = Hit;
+						return true;
+					}
+					if (!bFoundAny)
+					{
+						OutBest = Hit;
+						bFoundAny = true;
+					}
+				}
+				return bFoundAny;
 			};
 
 			FHitResult HitResult{};
 			bool bHitTarget = false;
+			bool bSynthesized = false;
 			const ETraceTypeQuery Channels[2] = { ETraceTypeQuery::TraceTypeQuery1, ETraceTypeQuery::TraceTypeQuery2 };
+
 			for (ETraceTypeQuery Chan : Channels)
 			{
-				FHitResult Candidate{};
-				if (UKismetSystemLibrary::LineTraceSingle(
+				TArray<FHitResult> Hits;
+				if (UKismetSystemLibrary::LineTraceMulti(
 					GVars.World, TraceStart, TraceEnd, Chan, true, IgnoreActors,
-					EDrawDebugTrace::None, &Candidate, true, FLinearColor(), FLinearColor(), 0.0f) &&
-					IsHitOnTarget(Candidate))
+					EDrawDebugTrace::None, &Hits, true, FLinearColor(), FLinearColor(), 0.0f) &&
+					PickBestTargetHit(Hits, HitResult))
 				{
-					HitResult = Candidate;
 					bHitTarget = true;
 					break;
 				}
@@ -95,36 +131,51 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 			{
 				for (ETraceTypeQuery Chan : Channels)
 				{
-					FHitResult Candidate{};
-					if (UKismetSystemLibrary::SphereTraceSingle(
-						GVars.World, TraceStart, TraceEnd, 8.0f, Chan, false, IgnoreActors,
-						EDrawDebugTrace::None, &Candidate, true, FLinearColor(), FLinearColor(), 0.0f) &&
-						IsHitOnTarget(Candidate))
+					TArray<FHitResult> Hits;
+					if (UKismetSystemLibrary::SphereTraceMulti(
+						GVars.World, TraceStart, TraceEnd, 15.0f, Chan, false, IgnoreActors,
+						EDrawDebugTrace::None, &Hits, true, FLinearColor(), FLinearColor(), 0.0f) &&
+						PickBestTargetHit(Hits, HitResult))
 					{
-						HitResult = Candidate;
 						bHitTarget = true;
 						break;
 					}
 				}
 			}
 
+			if (!bHitTarget)
+			{
+				const FVector NegDir(-DirUnit.X, -DirUnit.Y, -DirUnit.Z);
+				HitResult = UGameplayStatics::MakeHitResult(
+					true, false, 0.5f, static_cast<float>(Dist),
+					TargetLocation, TargetLocation, NegDir, NegDir,
+					nullptr, TargetChar, TargetChar->Mesh,
+					FinalBone, FinalBone, -1, 0, -1,
+					MuzzleLocation, TargetLocation);
+				bHitTarget = true;
+				bSynthesized = true;
+			}
+
 			if (bHitTarget)
 			{
-				const bool bForceBodyBone = (CVars.NonLethalBullets || CVars.KindGun);
-				const FName FinalBone = bForceBodyBone ? UKismetStringLibrary::Conv_StringToName(L"spine_2") : BoneName;
-				HitResult.TraceStart.X = MuzzleLocation.X;
-				HitResult.TraceStart.Y = MuzzleLocation.Y;
-				HitResult.TraceStart.Z = MuzzleLocation.Z;
-				HitResult.Distance = static_cast<float>(Dist);
 				HitResult.BoneName = FinalBone;
+				HitResult.MyBoneName = FinalBone;
 
 				g_LastSilentAimClientSeed.store(P->Seed, std::memory_order_release);
 				g_HasSilentAimClientSeed.store(true, std::memory_order_release);
+
+				const float BaseDmg = (Weapon->Damage > 1.0f) ? Weapon->Damage :
+					((Weapon->DefaultDamage > 1.0f) ? Weapon->DefaultDamage : 45.0f);
+				TSubclassOf<UDamageType> DmgType = Weapon->DamageType ? Weapon->DamageType : Weapon->DefaultDamageType;
 
 				const char* ModeStr = "Hitscan";
 				if (CVars.KindGun)
 				{
 					ModeStr = "KindGun";
+					HitResult.TraceStart.X = MuzzleLocation.X;
+					HitResult.TraceStart.Y = MuzzleLocation.Y;
+					HitResult.TraceStart.Z = MuzzleLocation.Z;
+					HitResult.Distance = static_cast<float>(Dist);
 					const bool bAlreadyHandled =
 						TargetChar->IsDeadOrUnconscious() ||
 						TargetChar->IsIncapacitated() ||
@@ -140,6 +191,10 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 				else if (CVars.NonLethalBullets)
 				{
 					ModeStr = "NonLethal";
+					HitResult.TraceStart.X = MuzzleLocation.X;
+					HitResult.TraceStart.Y = MuzzleLocation.Y;
+					HitResult.TraceStart.Z = MuzzleLocation.Z;
+					HitResult.Distance = static_cast<float>(Dist);
 					if (!TargetChar->IsDeadOrUnconscious() && !TargetChar->IsIncapacitated())
 					{
 						const float CurHp = TargetChar->GetCurrentHealth();
@@ -154,12 +209,10 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 						const float SafeIncapHp = (Threshold > 6.0f) ? (Threshold * 0.5f) : 2.0f;
 						if (CurHp > SafeIncapHp + 1.0f)
 						{
-							const float EstDmg = (Weapon->Damage > 1.0f) ? Weapon->Damage : 30.0f;
 							const float MaxSafeDmg = CurHp - SafeIncapHp;
-							const float SafeDmg = (MaxSafeDmg < EstDmg) ? MaxSafeDmg : EstDmg;
+							const float SafeDmg = (MaxSafeDmg < BaseDmg) ? MaxSafeDmg : BaseDmg;
 							if (SafeDmg >= 0.5f)
 							{
-								TSubclassOf<UDamageType> DmgType = Weapon->DamageType ? Weapon->DamageType : Weapon->DefaultDamageType;
 								GVars.ReadyOrNotChar->Server_ApplyPointDamage(
 									TargetChar, SafeDmg, DirUnit, HitResult,
 									GVars.PlayerController, Weapon, DmgType);
@@ -167,18 +220,37 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 						}
 					}
 				}
+				else if (SilentAimSettings.MagicBullet)
+				{
+					ModeStr = "MagicBullet";
+					HitResult.TraceStart.X = MagicSpawnLoc.X;
+					HitResult.TraceStart.Y = MagicSpawnLoc.Y;
+					HitResult.TraceStart.Z = MagicSpawnLoc.Z;
+					HitResult.Distance = static_cast<float>(OffsetCm);
+					GVars.ReadyOrNotChar->Server_ApplyPointDamage(
+						TargetChar, BaseDmg, DirUnit, HitResult,
+						GVars.PlayerController, Weapon, DmgType);
+				}
 				else
 				{
+					HitResult.TraceStart.X = MuzzleLocation.X;
+					HitResult.TraceStart.Y = MuzzleLocation.Y;
+					HitResult.TraceStart.Z = MuzzleLocation.Z;
+					HitResult.Distance = static_cast<float>(Dist);
+					const float Speed = (Weapon->ProjectileMovementSpeed > 100.0f) ? Weapon->ProjectileMovementSpeed : 80000.0f;
+					float FlightTime = static_cast<float>(Dist) / Speed;
+					if (FlightTime < 0.001f) FlightTime = 0.001f;
+					if (FlightTime > 0.5f) FlightTime = 0.5f;
 					Weapon->Server_HitscanHit(
-						HitResult, 0.01f, MuzzleLocation,
+						HitResult, FlightTime, MuzzleLocation,
 						static_cast<float>(Dist), 0.0f,
 						Weapon->DesiredAmmoType, P->Seed);
 				}
 
-				DX12::Log("[SilentAim][Client] hit target=%p bone=%s dist=%.1f seed=%d mode=%s",
+				DX12::Log("[SilentAim][Client] hit target=%p bone=%s dist=%.1f seed=%d mode=%s synth=%d",
 					(void*)TargetChar,
 					bForceBodyBone ? "spine_2" : TextVars.SilentAimBone.c_str(),
-					Dist, P->Seed, ModeStr);
+					Dist, P->Seed, ModeStr, (int)bSynthesized);
 			}
 		}
 
@@ -187,22 +259,16 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 
 	if (SilentAimSettings.MagicBullet)
 	{
-		const double OffsetCm = (Dist > 1.0) ? ((Dist * 0.5 < 12.0) ? (Dist * 0.5) : 12.0) : 0.0;
-		const FVector NewSpawnLoc(
-			TargetLocation.X - DirUnit.X * OffsetCm,
-			TargetLocation.Y - DirUnit.Y * OffsetCm,
-			TargetLocation.Z - DirUnit.Z * OffsetCm);
-
 		if (bIsServerOnFire)
 		{
 			auto* P = static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(FireParams);
-			P->SpawnLoc = NewSpawnLoc;
+			P->SpawnLoc = MagicSpawnLoc;
 			P->Direction = AimRot;
 		}
 		else
 		{
 			auto* P = static_cast<Params::BaseMagazineWeapon_OnFire*>(FireParams);
-			P->SpawnLoc = NewSpawnLoc;
+			P->SpawnLoc = MagicSpawnLoc;
 			P->Direction = AimRot;
 		}
 	}

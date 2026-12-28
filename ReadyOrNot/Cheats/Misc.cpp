@@ -15,6 +15,11 @@ namespace
 	std::atomic<bool> g_ArmourSlotsPending{ false };
 	std::mutex g_ArmourSlotsBackupMutex;
 	std::unordered_map<ASWATArmour*, int32> g_SavedArmourSlots;
+	std::atomic<bool> g_FullScoreOnKillPending{ false };
+	std::atomic<bool> g_InfAmmoPending{ false };
+	uint64_t g_LastClientAddMagMs = 0;
+	std::mutex g_FullScoreOnKillMutex;
+	std::unordered_map<UScoringComponent*, uint64_t> g_SavedSuspectScoreMasks;
 	std::mutex g_CustomNameStateMutex;
 	std::string g_OriginalPlayerName;
 	std::string g_CurrentDisplayPlayerName;
@@ -626,7 +631,15 @@ void Cheats::ClearPendingWorldQueues()
 		g_NonLethalPending.store(false, std::memory_order_release);
 		g_CustomPlayerNamePending.store(false, std::memory_order_release);
 		g_ArmourSlotsPending.store(false, std::memory_order_release);
+		g_FullScoreOnKillPending.store(false, std::memory_order_release);
+		g_InfAmmoPending.store(false, std::memory_order_release);
+		g_LastClientAddMagMs = 0;
+		g_HasSilentAimClientSeed.store(false, std::memory_order_release);
 		g_LastServerLowReadyMs = 0;
+	}
+	{
+		std::lock_guard<std::mutex> Lock(g_FullScoreOnKillMutex);
+		g_SavedSuspectScoreMasks.clear();
 	}
 	{
 		std::lock_guard<std::mutex> Lock(g_PendingEvidenceMutex);
@@ -694,11 +707,156 @@ ImVec2 CheatOptionsWindowSize = ImVec2(0, 0);
 
 
 
-void Cheats::ToggleInfAmmo() {
-	if (!GVars.ReadyOrNotChar || !GVars.ReadyOrNotChar->GetEquippedWeapon()) return;
-	ABaseMagazineWeapon* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
-	Gun->bInfiniteAmmo = CVars.InfAmmo;
+namespace
+{
+	bool SafeInspectGunMagsRaw(ABaseMagazineWeapon* Gun, int32* OutTotalMags, int32* OutNonEmptySpares)
+	{
+		if (OutTotalMags) *OutTotalMags = 0;
+		if (OutNonEmptySpares) *OutNonEmptySpares = 0;
+		if (!Gun || IsBadReadPtr(Gun, sizeof(void*)) || !Gun->VTable)
+			return false;
 
+		__try
+		{
+			const TArray<FMagazine>& Mags = Gun->Magazines;
+			const int32 Count = Mags.Num();
+			if (Count < 0 || Count > 128)
+				return false;
+
+			const int32 CurIdx = Gun->MagIndex;
+			int32 NonEmptySpares = 0;
+			for (int32 i = 0; i < Count; ++i)
+			{
+				if (i == CurIdx)
+					continue;
+				if (Mags[i].Ammo > 0)
+					++NonEmptySpares;
+			}
+
+			if (OutTotalMags) *OutTotalMags = Count;
+			if (OutNonEmptySpares) *OutNonEmptySpares = NonEmptySpares;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeInspectGunMagsRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+
+	bool SafeAddMagazineRaw(ABaseMagazineWeapon* Gun, uint16* OutAmmo, uint16* OutType, int32* OutMagCount)
+	{
+		if (OutAmmo) *OutAmmo = 0;
+		if (OutType) *OutType = 0;
+		if (OutMagCount) *OutMagCount = 0;
+		if (!Gun || IsBadReadPtr(Gun, sizeof(void*)) || !Gun->VTable)
+			return false;
+
+		__try
+		{
+			const uint16 Ammo = (Gun->Capacity > 0 && Gun->Capacity <= 500)
+				? static_cast<uint16>(Gun->Capacity)
+				: static_cast<uint16>(30);
+
+			uint16 AmmoType = static_cast<uint16>(Gun->DesiredAmmoType >= 0 ? Gun->DesiredAmmoType : 0);
+			const int32 MagCount = Gun->Magazines.Num();
+			if (MagCount > 0 && MagCount <= 128)
+			{
+				const int32 PickIdx = (Gun->MagIndex >= 0 && Gun->MagIndex < MagCount) ? Gun->MagIndex : 0;
+				AmmoType = Gun->Magazines[PickIdx].AmmoType;
+			}
+
+			FMagazine NewMag{};
+			NewMag.Ammo = Ammo;
+			NewMag.AmmoType = AmmoType;
+			Gun->Server_AddMagazine(NewMag);
+
+			if (OutAmmo) *OutAmmo = Ammo;
+			if (OutType) *OutType = AmmoType;
+			if (OutMagCount) *OutMagCount = MagCount;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeAddMagazineRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+}
+
+void Cheats::ToggleInfAmmo()
+{
+	if (Utils::bIsLoading.load())
+		return;
+
+	static bool s_WasEnabled = false;
+	const bool bEnabled = CVars.InfAmmo;
+	const bool bToggled = (bEnabled != s_WasEnabled);
+
+	if (!bEnabled && !bToggled)
+		return;
+
+	static uint64_t s_LastEnqueueMs = 0;
+	const uint64_t NowMs = GetTickCount64();
+	if (!bToggled && s_LastEnqueueMs != 0 && (NowMs - s_LastEnqueueMs) < 400)
+		return;
+
+	bool bExpected = false;
+	if (!g_InfAmmoPending.compare_exchange_strong(bExpected, true, std::memory_order_acq_rel))
+		return;
+
+	s_WasEnabled = bEnabled;
+	s_LastEnqueueMs = NowMs;
+
+	Cheats::EnqueueGameThreadAction([]()
+	{
+		g_InfAmmoPending.store(false, std::memory_order_release);
+		if (Utils::bIsLoading.load())
+			return;
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != GVars.World || !GVars.PlayerController ||
+			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+			return;
+
+		ABaseMagazineWeapon* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+		if (!Gun || !Utils::IsValidActor(Gun))
+			return;
+
+		if (GVars.PlayerController->HasAuthority())
+		{
+			Gun->bInfiniteAmmo = CVars.InfAmmo;
+			return;
+		}
+
+		// Client mode: keep local bInfiniteAmmo disabled to avoid mag desync with host,
+		// and top up magazines via the client-callable Server_AddMagazine RPC instead.
+		Gun->bInfiniteAmmo = false;
+		if (!CVars.InfAmmo)
+			return;
+
+		int32 TotalMags = 0;
+		int32 NonEmptySpares = 0;
+		if (!SafeInspectGunMagsRaw(Gun, &TotalMags, &NonEmptySpares))
+			return;
+
+		if (TotalMags >= 3 && NonEmptySpares >= 2)
+			return;
+
+		const uint64_t NowMsInner = GetTickCount64();
+		if (g_LastClientAddMagMs != 0 && (NowMsInner - g_LastClientAddMagMs) < 800)
+			return;
+
+		uint16 AddedAmmo = 0;
+		uint16 AddedType = 0;
+		int32 BeforeCount = 0;
+		if (SafeAddMagazineRaw(Gun, &AddedAmmo, &AddedType, &BeforeCount))
+		{
+			g_LastClientAddMagMs = NowMsInner;
+			DX12::Log("[InfAmmo][Client] Server_AddMagazine ammo=%u type=%u mags=%d spares=%d",
+				(unsigned)AddedAmmo, (unsigned)AddedType, BeforeCount, NonEmptySpares);
+		}
+	});
 }
 
 void Cheats::PenetrateWalls()
@@ -885,13 +1043,58 @@ void Cheats::SetPlayerSpeed()
 void Cheats::AddMag()
 {
 	if (!GVars.ReadyOrNotChar || !GVars.PlayerController) return;
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load()) return;
+
 	auto* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
-	if (!Gun) return;
-	if (!GVars.PlayerController->HasAuthority()) return; // Server_AddMagazine is server-only
-	FMagazine NewMag;
-	NewMag.Ammo = 30;
-	NewMag.AmmoType = 1;
-	Gun->Server_AddMagazine(NewMag);
+	if (!Gun || !Utils::IsValidActor(Gun)) return;
+
+	uint16 AddedAmmo = 0;
+	uint16 AddedType = 0;
+	int32 BeforeCount = 0;
+	if (SafeAddMagazineRaw(Gun, &AddedAmmo, &AddedType, &BeforeCount))
+	{
+		DX12::Log("[AddMag] Server_AddMagazine ammo=%u type=%u mags=%d auth=%d",
+			(unsigned)AddedAmmo, (unsigned)AddedType, BeforeCount,
+			(int)GVars.PlayerController->HasAuthority());
+	}
+}
+
+namespace
+{
+	bool SafeRefillLoadoutRaw(AReadyOrNotCharacter* LocalChar)
+	{
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+
+		__try
+		{
+			UInventoryComponent* Inv = LocalChar->InventoryComp;
+			if (!Inv || IsBadReadPtr(Inv, sizeof(void*)) || !Inv->VTable || !UKismetSystemLibrary::IsValid(Inv))
+				return false;
+
+			Inv->Server_AttemptEquipNewLoadout(Inv->LastEquippedLoadout);
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeRefillLoadoutRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+}
+
+void Cheats::RefillLoadout()
+{
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load())
+		return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
+
+	const bool bOk = SafeRefillLoadoutRaw(GVars.ReadyOrNotChar);
+	const bool bAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+	DX12::Log("[RefillLoadout] Server_AttemptEquipNewLoadout ok=%d auth=%d", (int)bOk, (int)bAuth);
 }
 
 void Cheats::ArrestAll(ETeam Team)
@@ -2851,6 +3054,518 @@ void Cheats::UpdateCustomArmourSlots()
 				const int Restored = SafeRestoreArmourSlotsRaw(
 					Ptrs.data(), OrigSlots.data(), static_cast<int32>(Ptrs.size()));
 				DX12::Log("[ArmourSlots] restored=%d", Restored);
+			}
+		}
+	});
+}
+
+namespace
+{
+	bool SafeReadSuspectScoreStateRaw(ASuspectCharacter* Suspect, UScoringComponent** OutComp, bool* OutNeutralized)
+	{
+		if (OutComp) *OutComp = nullptr;
+		if (OutNeutralized) *OutNeutralized = false;
+		if (!Suspect || IsBadReadPtr(Suspect, sizeof(void*)) || !Suspect->VTable)
+			return false;
+
+		__try
+		{
+			if (!UKismetSystemLibrary::IsValid(Suspect))
+				return false;
+
+			UScoringComponent* Comp = Suspect->ScoringComponent;
+			if (!Comp || IsBadReadPtr(Comp, sizeof(void*)) || !UKismetSystemLibrary::IsValid(Comp))
+				return false;
+
+			const bool bNeutralized = Suspect->IsDeadOrUnconscious() || Suspect->IsIncapacitated();
+			if (OutComp) *OutComp = Comp;
+			if (OutNeutralized) *OutNeutralized = bNeutralized;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeReadSuspectScoreStateRaw exception 0x%08X (target=%p)", GetExceptionCode(), (void*)Suspect);
+			return false;
+		}
+	}
+
+	bool SafeReadManagerEnabledMaskRaw(
+		AScoringManager* Mgr,
+		UScoringComponent* Comp,
+		uint64_t* OutMask,
+		int32* OutBonusCount,
+		bool* OutNeedsPatch,
+		bool* OutHasPenalty)
+	{
+		if (OutMask) *OutMask = 0;
+		if (OutBonusCount) *OutBonusCount = 0;
+		if (OutNeedsPatch) *OutNeedsPatch = false;
+		if (OutHasPenalty) *OutHasPenalty = false;
+		if (!Mgr || !Comp)
+			return false;
+
+		__try
+		{
+			const TArray<FScoreGroup>& Groups = Mgr->ObjectiveScoreGroups;
+			const int32 GroupCount = Groups.Num();
+			if (GroupCount <= 0 || GroupCount > 1024)
+				return false;
+
+			bool bFound = false;
+			uint64_t Mask = 0;
+			int32 TotalBonuses = 0;
+			bool bNeedsPatch = false;
+			bool bHasPenalty = false;
+
+			for (int32 g = 0; g < GroupCount; ++g)
+			{
+				const TArray<FScoreData>& Scores = Groups[g].Scores;
+				const int32 ScoreCount = Scores.Num();
+				if (ScoreCount <= 0 || ScoreCount > 4096) continue;
+
+				for (int32 i = 0; i < ScoreCount; ++i)
+				{
+					const FScoreData& Data = Scores[i];
+					if (Data.FromScoringComponent != Comp) continue;
+
+					bFound = true;
+					const TArray<FScoreBonus>& Bonuses = Data.Bonuses;
+					const int32 BonusCount = Bonuses.Num();
+					if (BonusCount > 0 && BonusCount <= 256)
+					{
+						for (int32 b = 0; b < BonusCount; ++b)
+						{
+							const FScoreBonus& Bonus = Bonuses[b];
+							if (TotalBonuses < 64 && Bonus.bEnabled)
+								Mask |= (1ULL << TotalBonuses);
+							if (Bonus.bEnabled && !Bonus.bGiven)
+								bNeedsPatch = true;
+							++TotalBonuses;
+						}
+					}
+
+					const TArray<FScorePenalty>& Penalties = Data.Penalties;
+					const int32 PenaltyCount = Penalties.Num();
+					if (PenaltyCount > 0 && PenaltyCount <= 256)
+					{
+						for (int32 p = 0; p < PenaltyCount; ++p)
+						{
+							if (Penalties[p].bGiven)
+							{
+								bHasPenalty = true;
+								bNeedsPatch = true;
+							}
+						}
+					}
+				}
+			}
+
+			if (OutMask) *OutMask = Mask;
+			if (OutBonusCount) *OutBonusCount = TotalBonuses;
+			if (OutNeedsPatch) *OutNeedsPatch = bNeedsPatch;
+			if (OutHasPenalty) *OutHasPenalty = bHasPenalty;
+			return bFound;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeReadManagerEnabledMaskRaw exception 0x%08X (comp=%p)", GetExceptionCode(), (void*)Comp);
+			return false;
+		}
+	}
+
+	bool SafeApplyFullKillScoreRaw(
+		AScoringManager* Mgr,
+		UScoringComponent* Comp,
+		uint64_t SavedMask,
+		bool bHasSavedMask,
+		const FText* EmptyText,
+		int32* OutBonuses,
+		int32* OutEnabled,
+		int32* OutGiven,
+		int32* OutGivenScore,
+		int32* OutEnabledScore,
+		bool* OutRevokedPenalty)
+	{
+		if (OutBonuses) *OutBonuses = 0;
+		if (OutEnabled) *OutEnabled = 0;
+		if (OutGiven) *OutGiven = 0;
+		if (OutGivenScore) *OutGivenScore = 0;
+		if (OutEnabledScore) *OutEnabledScore = 0;
+		if (OutRevokedPenalty) *OutRevokedPenalty = false;
+		if (!Mgr || !Comp)
+			return false;
+
+		__try
+		{
+			TArray<FScoreGroup>& Groups = Mgr->ObjectiveScoreGroups;
+			const int32 GroupCount = Groups.Num();
+			if (GroupCount <= 0 || GroupCount > 1024)
+				return false;
+
+			// Compute current manager enabled score and collect candidate fallback masks.
+			int32 MgrEnabledScore = 0;
+			int32 MaxSingleScore = -1;
+			int32 MaxSingleIdx = -1;
+			int32 TotalBonuses = 0;
+			int32 SumAllPositive = 0;
+			bool bHasPenalty = false;
+			bool bFound = false;
+
+			for (int32 g = 0; g < GroupCount; ++g)
+			{
+				const TArray<FScoreData>& Scores = Groups[g].Scores;
+				const int32 ScoreCount = Scores.Num();
+				if (ScoreCount <= 0 || ScoreCount > 4096) continue;
+
+				for (int32 i = 0; i < ScoreCount; ++i)
+				{
+					const FScoreData& Data = Scores[i];
+					if (Data.FromScoringComponent != Comp) continue;
+					bFound = true;
+
+					const TArray<FScoreBonus>& Bonuses = Data.Bonuses;
+					const int32 BonusCount = Bonuses.Num();
+					if (BonusCount > 0 && BonusCount <= 256)
+					{
+						for (int32 b = 0; b < BonusCount; ++b)
+						{
+							const FScoreBonus& Bonus = Bonuses[b];
+							if (Bonus.bEnabled)
+								MgrEnabledScore += Bonus.Score;
+							if (Bonus.Score > MaxSingleScore)
+							{
+								MaxSingleScore = Bonus.Score;
+								MaxSingleIdx = TotalBonuses;
+							}
+							if (Bonus.Score > 0)
+								SumAllPositive += Bonus.Score;
+							++TotalBonuses;
+						}
+					}
+
+					const TArray<FScorePenalty>& Penalties = Data.Penalties;
+					const int32 PenaltyCount = Penalties.Num();
+					if (PenaltyCount > 0 && PenaltyCount <= 256)
+					{
+						for (int32 p = 0; p < PenaltyCount; ++p)
+						{
+							if (Penalties[p].bGiven)
+								bHasPenalty = true;
+						}
+					}
+				}
+			}
+
+			if (!bFound)
+				return false;
+
+			// Determine target bEnabled mask.
+			uint64_t TargetMask = 0;
+			bool bUseTargetMask = false;
+
+			if (bHasSavedMask && SavedMask != 0)
+			{
+				TargetMask = SavedMask;
+				bUseTargetMask = true;
+			}
+			else
+			{
+				// Check component template mask first.
+				uint64_t CompMask = 0;
+				int32 CompEnabledScore = 0;
+				const TArray<FScoreBonus>& CompBonuses = Comp->ScoringData.Bonuses;
+				const int32 CompCount = CompBonuses.Num();
+				if (CompCount > 0 && CompCount <= 64 && CompCount == TotalBonuses)
+				{
+					for (int32 b = 0; b < CompCount; ++b)
+					{
+						if (CompBonuses[b].bEnabled)
+						{
+							CompMask |= (1ULL << b);
+							CompEnabledScore += CompBonuses[b].Score;
+						}
+					}
+				}
+
+				if (CompMask != 0 && CompEnabledScore > MgrEnabledScore)
+				{
+					TargetMask = CompMask;
+					bUseTargetMask = true;
+				}
+				else if (MaxSingleIdx >= 0 && MaxSingleIdx < 64 && MaxSingleScore > MgrEnabledScore)
+				{
+					if (MaxSingleScore >= 35)
+					{
+						// Mutually exclusive 35pt vs 5pt case: enable only the highest-scoring bonus.
+						TargetMask = (1ULL << MaxSingleIdx);
+						bUseTargetMask = true;
+					}
+					else if (SumAllPositive <= 35)
+					{
+						// Additive sub-bonuses totaling <= 35: enable all positive bonuses.
+						int32 Idx = 0;
+						for (int32 g = 0; g < GroupCount; ++g)
+						{
+							const TArray<FScoreData>& Scores = Groups[g].Scores;
+							const int32 ScoreCount = Scores.Num();
+							if (ScoreCount <= 0 || ScoreCount > 4096) continue;
+							for (int32 i = 0; i < ScoreCount; ++i)
+							{
+								const FScoreData& Data = Scores[i];
+								if (Data.FromScoringComponent != Comp) continue;
+								const TArray<FScoreBonus>& Bonuses = Data.Bonuses;
+								const int32 BonusCount = Bonuses.Num();
+								if (BonusCount > 0 && BonusCount <= 256)
+								{
+									for (int32 b = 0; b < BonusCount; ++b)
+									{
+										if (Idx < 64 && Bonuses[b].Score > 0)
+											TargetMask |= (1ULL << Idx);
+										++Idx;
+									}
+								}
+							}
+						}
+						bUseTargetMask = (TargetMask != 0);
+					}
+				}
+			}
+
+			// Apply mask changes & check if we need to re-award.
+			bool bChangedMask = false;
+			bool bHasUngivenEnabled = false;
+			int32 Idx = 0;
+			for (int32 g = 0; g < GroupCount; ++g)
+			{
+				TArray<FScoreData>& Scores = Groups[g].Scores;
+				const int32 ScoreCount = Scores.Num();
+				if (ScoreCount <= 0 || ScoreCount > 4096) continue;
+
+				for (int32 i = 0; i < ScoreCount; ++i)
+				{
+					FScoreData& Data = Scores[i];
+					if (Data.FromScoringComponent != Comp) continue;
+
+					TArray<FScoreBonus>& Bonuses = Data.Bonuses;
+					const int32 BonusCount = Bonuses.Num();
+					if (BonusCount > 0 && BonusCount <= 256)
+					{
+						for (int32 b = 0; b < BonusCount; ++b)
+						{
+							FScoreBonus& Bonus = Bonuses[b];
+							if (bUseTargetMask && Idx < 64)
+							{
+								const uint8 WantEnabled = (TargetMask & (1ULL << Idx)) ? 1 : 0;
+								if (Bonus.bEnabled != WantEnabled)
+								{
+									Bonus.bEnabled = WantEnabled;
+									bChangedMask = true;
+								}
+								if (!WantEnabled && Bonus.bGiven)
+								{
+									Bonus.bGiven = 0;
+									bChangedMask = true;
+								}
+							}
+							if (Bonus.bEnabled && !Bonus.bGiven)
+								bHasUngivenEnabled = true;
+							++Idx;
+						}
+					}
+				}
+			}
+
+			if (!bChangedMask && !bHasUngivenEnabled && !bHasPenalty)
+				return false;
+
+			if ((bChangedMask || bHasUngivenEnabled) && EmptyText && EmptyText->TextData)
+			{
+				Mgr->GiveAllScores(Comp, true, false, *EmptyText, 0.0f, -1);
+			}
+
+			if (bHasPenalty)
+			{
+				Mgr->RevokeAllPenalties(Comp);
+				if (OutRevokedPenalty) *OutRevokedPenalty = true;
+			}
+
+			// Finalize bonus/penalty flags and gather stats.
+			int32 BonusTotal = 0;
+			int32 EnabledTotal = 0;
+			int32 GivenTotal = 0;
+			int32 GivenScoreTotal = 0;
+			int32 EnabledScoreTotal = 0;
+
+			for (int32 g = 0; g < GroupCount; ++g)
+			{
+				TArray<FScoreData>& Scores = Groups[g].Scores;
+				const int32 ScoreCount = Scores.Num();
+				if (ScoreCount <= 0 || ScoreCount > 4096) continue;
+
+				for (int32 i = 0; i < ScoreCount; ++i)
+				{
+					FScoreData& Data = Scores[i];
+					if (Data.FromScoringComponent != Comp) continue;
+
+					TArray<FScoreBonus>& Bonuses = Data.Bonuses;
+					const int32 BonusCount = Bonuses.Num();
+					if (BonusCount > 0 && BonusCount <= 256)
+					{
+						for (int32 b = 0; b < BonusCount; ++b)
+						{
+							FScoreBonus& Bonus = Bonuses[b];
+							++BonusTotal;
+							if (Bonus.bEnabled)
+							{
+								++EnabledTotal;
+								EnabledScoreTotal += Bonus.Score;
+								if (!Bonus.bGiven)
+									Bonus.bGiven = 1;
+								++GivenTotal;
+								GivenScoreTotal += Bonus.Score;
+							}
+							else if (Bonus.bGiven)
+							{
+								Bonus.bGiven = 0;
+							}
+						}
+					}
+
+					if (bHasPenalty)
+					{
+						TArray<FScorePenalty>& Penalties = Data.Penalties;
+						const int32 PenaltyCount = Penalties.Num();
+						if (PenaltyCount > 0 && PenaltyCount <= 256)
+						{
+							for (int32 p = 0; p < PenaltyCount; ++p)
+							{
+								if (Penalties[p].bGiven)
+									Penalties[p].bGiven = 0;
+							}
+						}
+					}
+				}
+			}
+
+			if (OutBonuses) *OutBonuses = BonusTotal;
+			if (OutEnabled) *OutEnabled = EnabledTotal;
+			if (OutGiven) *OutGiven = GivenTotal;
+			if (OutGivenScore) *OutGivenScore = GivenScoreTotal;
+			if (OutEnabledScore) *OutEnabledScore = EnabledScoreTotal;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeApplyFullKillScoreRaw exception 0x%08X (comp=%p)", GetExceptionCode(), (void*)Comp);
+			return false;
+		}
+	}
+}
+
+void Cheats::UpdateFullScoreOnKill()
+{
+	if (!CVars.FullScoreOnKill || Utils::bIsLoading.load())
+		return;
+
+	static uint64_t s_LastEnqueueMs = 0;
+	const uint64_t NowMs = GetTickCount64();
+	if (s_LastEnqueueMs != 0 && (NowMs - s_LastEnqueueMs) < 500)
+		return;
+
+	bool bExpected = false;
+	if (!g_FullScoreOnKillPending.compare_exchange_strong(bExpected, true, std::memory_order_acq_rel))
+		return;
+
+	s_LastEnqueueMs = NowMs;
+
+	Cheats::EnqueueGameThreadAction([]()
+	{
+		g_FullScoreOnKillPending.store(false, std::memory_order_release);
+		if (!CVars.FullScoreOnKill || Utils::bIsLoading.load())
+			return;
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != GVars.World || !GVars.Level || !GVars.Level->VTable)
+			return;
+
+		if (!GVars.PlayerController || !GVars.PlayerController->HasAuthority())
+			return;
+
+		AScoringManager* ScoringMgr = SafeFindScoringManager();
+		if (!ScoringMgr)
+			return;
+
+		UClass* SuspectClass = ASuspectCharacter::StaticClass();
+		if (!SuspectClass)
+			return;
+
+		const TArray<AActor*>& Actors = GVars.Level->Actors;
+		const int32 ActorCount = Actors.Num();
+		if (ActorCount <= 0 || ActorCount > 100000)
+			return;
+
+		FText EmptyText{};
+		bool bEmptyTextReady = false;
+
+		for (int32 i = 0; i < ActorCount; ++i)
+		{
+			AActor* Actor = Actors[i];
+			if (!Actor || IsBadReadPtr(Actor, sizeof(void*)) || !Actor->VTable || !Actor->Class || IsBadReadPtr(Actor->Class, sizeof(void*)))
+				continue;
+			if (!Actor->IsA(SuspectClass))
+				continue;
+
+			ASuspectCharacter* Suspect = static_cast<ASuspectCharacter*>(Actor);
+			UScoringComponent* Comp = nullptr;
+			bool bNeutralized = false;
+			if (!SafeReadSuspectScoreStateRaw(Suspect, &Comp, &bNeutralized) || !Comp)
+				continue;
+
+			if (!bNeutralized)
+			{
+				uint64_t LiveMask = 0;
+				int32 BonusCount = 0;
+				bool bNeedsPatch = false;
+				bool bHasPenalty = false;
+				if (SafeReadManagerEnabledMaskRaw(ScoringMgr, Comp, &LiveMask, &BonusCount, &bNeedsPatch, &bHasPenalty) && LiveMask != 0)
+				{
+					std::lock_guard<std::mutex> Lock(g_FullScoreOnKillMutex);
+					g_SavedSuspectScoreMasks[Comp] = LiveMask;
+				}
+				continue;
+			}
+
+			uint64_t SavedMask = 0;
+			bool bHasSavedMask = false;
+			{
+				std::lock_guard<std::mutex> Lock(g_FullScoreOnKillMutex);
+				auto It = g_SavedSuspectScoreMasks.find(Comp);
+				if (It != g_SavedSuspectScoreMasks.end())
+				{
+					SavedMask = It->second;
+					bHasSavedMask = true;
+				}
+			}
+
+			if (!bEmptyTextReady)
+			{
+				EmptyText = SafeGetEmptyText();
+				bEmptyTextReady = true;
+			}
+
+			int32 Bonuses = 0;
+			int32 Enabled = 0;
+			int32 Given = 0;
+			int32 GivenScore = 0;
+			int32 EnabledScore = 0;
+			bool bRevokedPenalty = false;
+
+			if (SafeApplyFullKillScoreRaw(
+				ScoringMgr, Comp, SavedMask, bHasSavedMask, &EmptyText,
+				&Bonuses, &Enabled, &Given, &GivenScore, &EnabledScore, &bRevokedPenalty))
+			{
+				DX12::Log("[FullScoreOnKill] target=%p bonuses=%d enabled=%d given=%d score=%d/%d revokedPenalties=%d",
+					(void*)Suspect, Bonuses, Enabled, Given, GivenScore, EnabledScore, (int)bRevokedPenalty);
 			}
 		}
 	});

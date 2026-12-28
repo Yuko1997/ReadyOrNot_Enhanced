@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ConfigManager.h"
+#include "GUI/Menu.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -39,6 +40,10 @@ namespace
 		const int KeyValue = static_cast<int>(AimbotSettings.AimbotKey);
 		if (KeyValue < static_cast<int>(ImGuiKey_None) || KeyValue >= static_cast<int>(ImGuiKey_NamedKey_END))
 			AimbotSettings.AimbotKey = ImGuiKey_MouseRight;
+
+		const int RefillKeyVal = static_cast<int>(GUI::RefillLoadoutKey);
+		if (RefillKeyVal < static_cast<int>(ImGuiKey_None) || RefillKeyVal >= static_cast<int>(ImGuiKey_NamedKey_END))
+			GUI::RefillLoadoutKey = ImGuiKey_None;
 
 		const int LanguageValue = static_cast<int>(MiscSettings.CurrentLanguage);
 		if (LanguageValue < 0 || LanguageValue > 1)
@@ -253,6 +258,10 @@ std::string SerializeSettings()
 	PUT_B("cvars", CustomPlayerName, CVars.CustomPlayerName);
 	PUT_B("cvars", CustomArmourSlots, CVars.CustomArmourSlots);
 	PUT_I("cvars", ArmourSlots, CVars.ArmourSlots);
+	PUT_B("cvars", FullScoreOnKill, CVars.FullScoreOnKill);
+
+	Out << "\n[gui]\n";
+	PUT_I("gui", RefillLoadoutKey, static_cast<int>(GUI::RefillLoadoutKey));
 
 	Out << "\n[text]\n";
 	PUT_S("text", AimbotBone, TextVars.AimbotBone);
@@ -473,6 +482,11 @@ void ConfigManager::LoadSettings()
 	GetBool("cvars.CustomPlayerName", CVars.CustomPlayerName);
 	GetBool("cvars.CustomArmourSlots", CVars.CustomArmourSlots);
 	GetInt("cvars.ArmourSlots", CVars.ArmourSlots);
+	GetBool("cvars.FullScoreOnKill", CVars.FullScoreOnKill);
+
+	int RefillKey = static_cast<int>(GUI::RefillLoadoutKey);
+	GetInt("gui.RefillLoadoutKey", RefillKey);
+	GUI::RefillLoadoutKey = static_cast<ImGuiKey>(RefillKey);
 
 	GetString("text.AimbotBone", TextVars.AimbotBone);
 	GetString("text.SilentAimBone", TextVars.SilentAimBone);

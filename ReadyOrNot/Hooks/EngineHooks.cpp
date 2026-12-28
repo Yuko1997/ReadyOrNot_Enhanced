@@ -224,11 +224,12 @@ namespace
 		if (CVars.Aimbot) Cheats::Aimbot();
 		if (CVars.TriggerBot) Cheats::TriggerBot();
 		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
-		if (CVars.InfAmmo) Cheats::ToggleInfAmmo();
+		Cheats::ToggleInfAmmo();
 		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
 		Cheats::UpdateNonLethalBullets();
 		Cheats::UpdateCustomPlayerName();
 		Cheats::UpdateCustomArmourSlots();
+		if (CVars.FullScoreOnKill) Cheats::UpdateFullScoreOnKill();
 	}
 
 	void RunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
@@ -313,6 +314,10 @@ namespace
 		static bool EspKeyWasDown = false;
 		if (GUI::ESPKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::ESPKey, EspKeyWasDown))
 			CVars.ESP = !CVars.ESP;
+
+		static bool RefillKeyWasDown = false;
+		if (GUI::RefillLoadoutKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::RefillLoadoutKey, RefillKeyWasDown))
+			Cheats::EnqueueGameThreadAction([]() { Cheats::RefillLoadout(); });
 
 		Timing.T3 = QpcSeconds();
 		if (bTrace) DX12::Log("[frame %d] cheats done", TraceFrame);
@@ -439,6 +444,7 @@ static void Cleanup(HMODULE hModule)
 	CVars.NonLethalBullets = false;
 	CVars.KindGun = false;
 	CVars.CustomArmourSlots = false;
+	CVars.FullScoreOnKill = false;
 
 	// Stop standalone overlay window & private D3D11/DirectComposition resources first
 	OverlayWindow::Stop();
