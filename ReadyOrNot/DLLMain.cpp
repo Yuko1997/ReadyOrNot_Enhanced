@@ -4,21 +4,12 @@
 
 // Global state variables
 
-bool init = false;
 int Frames = 0;
 bool SettingsLoaded = false;
-bool menu_key_pressed = false;
 
 std::atomic<HMODULE> g_hModule{ nullptr };
-std::atomic<int> g_PresentCount{ 0 };
-std::atomic<int> g_ResizeCount{ 0 };
-std::atomic<int> g_WndProcCount{ 0 };
 std::atomic<int> g_ProcessEventCount{ 0 };
 std::atomic<bool> Cleaning{ false };
-std::atomic<bool> Resizing{ false };
-
-WNDPROC oWndProc = nullptr;
-HWND g_hWnd = nullptr;
 
 // DLL entry point
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
@@ -35,6 +26,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
 		Cleaning.store(true);
 		break;
 	}
-	
+
 	return TRUE;
 }

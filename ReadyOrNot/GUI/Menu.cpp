@@ -81,7 +81,6 @@ void GUI::RenderMenu()
 
 			ImGui::Separator();
 
-			ImGui::Text(Localization::T("READY_OR_NOT_FREE_CHEAT_PEACHMARROW12"));
 			ImGui::Text(Localization::T("VERSION_D_D_D"), MAJORVERSION, MINORVERSION, PATCHVERSION);
 
 			if (GVars.PlayerController && GVars.PlayerController->PlayerState)
@@ -153,6 +152,11 @@ void GUI::RenderMenu()
 			{
 				ImGui::Text(Localization::T("CURRENT_INGAME_ID_S"), CachedPlayerName.c_str());
 			}
+
+			ImGui::Separator();
+			ImGui::Checkbox(Localization::T("CUSTOM_ARMOUR_SLOTS"), &CVars.CustomArmourSlots);
+			AddDefaultTooltip(Localization::T("CUSTOM_ARMOUR_SLOTS_TOOLTIP"));
+			ImGui::SliderInt(Localization::T("ARMOUR_SLOTS_COUNT"), &CVars.ArmourSlots, 1, 50);
 
 			ImGui::EndTabItem();
 		}
@@ -582,9 +586,5 @@ void GUI::RenderMenu()
 		ImGui::EndTabBar();
 	}
 
-	ImGui::Separator();
-	ImGui::Text(Localization::T("YOU_CAN_FIND_ME_ON_UNKNOWNCHEATS_ME_ID_PEACHMARROW13"));
-	ImGui::SameLine();
-	ImGui::Text(Localization::T("THIS_CHEAT_IS_RELEASED_FOR_FREE_ON_UNKNOWNCHEATS_ME_DO_NOT_DOWNLOAD_FROM_ELSEWHERE"));
 	ImGui::End();
 }

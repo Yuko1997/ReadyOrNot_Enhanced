@@ -153,12 +153,10 @@
     <ClCompile Include="GUI\Menu.cpp" />
     <ClCompile Include="Hooks\EngineHooks.cpp" />
     <ClCompile Include="Hooks\Init.cpp" />
+    <ClCompile Include="Hooks\OverlayWindow.cpp" />
     <ClCompile Include="Hooks\ProcessEventHook.cpp" />
     <ClCompile Include="Hooks\DX12Backend.cpp" />
     <ClCompile Include="ImGui\backends\imgui_impl_dx11.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="ImGui\backends\imgui_impl_dx12.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="ImGui\backends\imgui_impl_win32.cpp">
@@ -225,6 +223,7 @@
     <ClInclude Include="GUI\Menu.h" />
     <ClInclude Include="Hooks\DX12Backend.hpp" />
     <ClInclude Include="Hooks\EngineHooks.h" />
+    <ClInclude Include="Hooks\OverlayWindow.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="ReadyOrNot_SDK\SDK\Basic.hpp" />
     <ClInclude Include="ReadyOrNot_SDK\SDK\CoreUObject_classes.hpp" />

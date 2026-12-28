@@ -1,25 +1,17 @@
 #include "pch.h"
 #include "Engine.h"
+#include "EngineHooks.h"
+#include "OverlayWindow.h"
 #include "DX12Backend.hpp"
 #include "GUI/Menu.h"
 #include "Config/ConfigManager.h"
 
-extern bool init;
 extern int Frames;
 extern bool SettingsLoaded;
-extern bool menu_key_pressed;
-extern std::atomic<int> g_PresentCount;
-extern std::atomic<int> g_ResizeCount;
-extern std::atomic<int> g_WndProcCount;
 extern std::atomic<int> g_ProcessEventCount;
 extern std::atomic<int> g_LobbyFiringRangeHookCount;
 extern std::atomic<int> g_SteamNameHookCount;
 extern std::atomic<bool> Cleaning;
-extern std::atomic<bool> Resizing;
-extern WNDPROC oWndProc;
-extern HWND g_hWnd;
-
-extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace
 {
@@ -37,12 +29,6 @@ namespace
 		QueryPerformanceCounter(&C);
 		return static_cast<double>(C.QuadPart) / Frequency;
 	}
-	struct AtomicScope
-	{
-		std::atomic<int>& Counter;
-		explicit AtomicScope(std::atomic<int>& c) : Counter(c) { Counter.fetch_add(1); }
-		~AtomicScope() { Counter.fetch_sub(1); }
-	};
 
 	struct FrameTiming
 	{
@@ -51,6 +37,96 @@ namespace
 		double T3 = 0.0;
 		double Esp = 0.0;
 	};
+
+	int ImGuiKeyToVirtualKey(ImGuiKey key)
+	{
+		if (key >= ImGuiKey_A && key <= ImGuiKey_Z)
+			return 'A' + (key - ImGuiKey_A);
+		if (key >= ImGuiKey_0 && key <= ImGuiKey_9)
+			return '0' + (key - ImGuiKey_0);
+		if (key >= ImGuiKey_F1 && key <= ImGuiKey_F24)
+			return VK_F1 + (key - ImGuiKey_F1);
+		if (key >= ImGuiKey_Keypad0 && key <= ImGuiKey_Keypad9)
+			return VK_NUMPAD0 + (key - ImGuiKey_Keypad0);
+
+		switch (key)
+		{
+		case ImGuiKey_Tab: return VK_TAB;
+		case ImGuiKey_LeftArrow: return VK_LEFT;
+		case ImGuiKey_RightArrow: return VK_RIGHT;
+		case ImGuiKey_UpArrow: return VK_UP;
+		case ImGuiKey_DownArrow: return VK_DOWN;
+		case ImGuiKey_PageUp: return VK_PRIOR;
+		case ImGuiKey_PageDown: return VK_NEXT;
+		case ImGuiKey_Home: return VK_HOME;
+		case ImGuiKey_End: return VK_END;
+		case ImGuiKey_Insert: return VK_INSERT;
+		case ImGuiKey_Delete: return VK_DELETE;
+		case ImGuiKey_Backspace: return VK_BACK;
+		case ImGuiKey_Space: return VK_SPACE;
+		case ImGuiKey_Enter: return VK_RETURN;
+		case ImGuiKey_Escape: return VK_ESCAPE;
+		case ImGuiKey_LeftCtrl: return VK_LCONTROL;
+		case ImGuiKey_LeftShift: return VK_LSHIFT;
+		case ImGuiKey_LeftAlt: return VK_LMENU;
+		case ImGuiKey_LeftSuper: return VK_LWIN;
+		case ImGuiKey_RightCtrl: return VK_RCONTROL;
+		case ImGuiKey_RightShift: return VK_RSHIFT;
+		case ImGuiKey_RightAlt: return VK_RMENU;
+		case ImGuiKey_RightSuper: return VK_RWIN;
+		case ImGuiKey_Menu: return VK_APPS;
+		case ImGuiKey_Apostrophe: return VK_OEM_7;
+		case ImGuiKey_Comma: return VK_OEM_COMMA;
+		case ImGuiKey_Minus: return VK_OEM_MINUS;
+		case ImGuiKey_Period: return VK_OEM_PERIOD;
+		case ImGuiKey_Slash: return VK_OEM_2;
+		case ImGuiKey_Semicolon: return VK_OEM_1;
+		case ImGuiKey_Equal: return VK_OEM_PLUS;
+		case ImGuiKey_LeftBracket: return VK_OEM_4;
+		case ImGuiKey_Backslash: return VK_OEM_5;
+		case ImGuiKey_RightBracket: return VK_OEM_6;
+		case ImGuiKey_GraveAccent: return VK_OEM_3;
+		case ImGuiKey_CapsLock: return VK_CAPITAL;
+		case ImGuiKey_ScrollLock: return VK_SCROLL;
+		case ImGuiKey_NumLock: return VK_NUMLOCK;
+		case ImGuiKey_PrintScreen: return VK_SNAPSHOT;
+		case ImGuiKey_Pause: return VK_PAUSE;
+		case ImGuiKey_KeypadDecimal: return VK_DECIMAL;
+		case ImGuiKey_KeypadDivide: return VK_DIVIDE;
+		case ImGuiKey_KeypadMultiply: return VK_MULTIPLY;
+		case ImGuiKey_KeypadSubtract: return VK_SUBTRACT;
+		case ImGuiKey_KeypadAdd: return VK_ADD;
+		case ImGuiKey_KeypadEnter: return VK_RETURN;
+		case ImGuiKey_MouseLeft: return VK_LBUTTON;
+		case ImGuiKey_MouseRight: return VK_RBUTTON;
+		case ImGuiKey_MouseMiddle: return VK_MBUTTON;
+		case ImGuiKey_MouseX1: return VK_XBUTTON1;
+		case ImGuiKey_MouseX2: return VK_XBUTTON2;
+		default: return 0;
+		}
+	}
+
+	bool IsHotkeyDown(ImGuiKey key)
+	{
+		const int vk = ImGuiKeyToVirtualKey(key);
+		if (vk == 0)
+			return false;
+		return (GetAsyncKeyState(vk) & 0x8000) != 0;
+	}
+
+	bool IsHotkeyPressedEdge(ImGuiKey key, bool& wasDown)
+	{
+		const int vk = ImGuiKeyToVirtualKey(key);
+		if (vk == 0)
+		{
+			wasDown = false;
+			return false;
+		}
+		const bool isDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
+		const bool pressed = isDown && !wasDown;
+		wasDown = isDown;
+		return pressed;
+	}
 
 	void LogLoadingDiag(const char* Reason)
 	{
@@ -104,7 +180,7 @@ namespace
 
 		const int AimbotKeyValue = static_cast<int>(AimbotSettings.AimbotKey);
 		const bool bAimbotKeyValid = AimbotKeyValue > static_cast<int>(ImGuiKey_None) && AimbotKeyValue < static_cast<int>(ImGuiKey_NamedKey_END);
-		AimbotKeyDown = bAimbotKeyValid ? ImGui::IsKeyDown(AimbotSettings.AimbotKey) : true;
+		AimbotKeyDown = bAimbotKeyValid ? IsHotkeyDown(AimbotSettings.AimbotKey) : true;
 
 		if (CVars.RenderOptions) Cheats::RenderEnabledOptions();
 		if (CVars.ListPlayers) Cheats::ListPlayers();
@@ -152,6 +228,7 @@ namespace
 		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
 		Cheats::UpdateNonLethalBullets();
 		Cheats::UpdateCustomPlayerName();
+		Cheats::UpdateCustomArmourSlots();
 	}
 
 	void RunFrameLogic(int TraceFrame, bool bTrace, bool& OutSkipRender, FrameTiming& Timing)
@@ -175,55 +252,52 @@ namespace
 		static int GraceFramesLeft = 0;
 		static bool GraceInitialized = false;
 
-		if (Engine::bD3D12)
+		if (GVars.World != LastWorld)
 		{
-			if (GVars.World != LastWorld)
+			Cheats::ClearPendingWorldQueues();
+			DX12::Log("[frame %d] world=%p (%s) persistent=%p gamestate=%p", TraceFrame, (void*)GVars.World, GVars.World ? GVars.World->GetName().c_str() : "null", (void*)GVars.Level, (void*)GVars.GameState);
+			LastWorld = GVars.World;
+			if (Utils::bIsLoading.load())
 			{
-				Cheats::ClearPendingWorldQueues();
-				DX12::Log("[frame %d] world=%p (%s) persistent=%p gamestate=%p", TraceFrame, (void*)GVars.World, GVars.World ? GVars.World->GetName().c_str() : "null", (void*)GVars.Level, (void*)GVars.GameState);
-				LastWorld = GVars.World;
-				if (Utils::bIsLoading.load())
-				{
-					LoadingStartMs = GetTickCount64();
-					LoadingDiagLogged = false;
-				}
-			}
-
-			const bool bCurLoading = Utils::bIsLoading.load();
-			if (bCurLoading != LastLoading)
-			{
-				DX12::Log("[frame %d] loading=%d", TraceFrame, (int)bCurLoading);
-				LastLoading = bCurLoading;
-				LoadingStartMs = bCurLoading ? GetTickCount64() : 0;
+				LoadingStartMs = GetTickCount64();
 				LoadingDiagLogged = false;
 			}
+		}
 
-			if (bCurLoading && !LoadingDiagLogged && LoadingStartMs != 0 && (GetTickCount64() - LoadingStartMs) >= 6000)
-			{
-				LoadingDiagLogged = true;
-				LogLoadingDiag("6s");
-			}
+		const bool bCurLoading = Utils::bIsLoading.load();
+		if (bCurLoading != LastLoading)
+		{
+			DX12::Log("[frame %d] loading=%d", TraceFrame, (int)bCurLoading);
+			LastLoading = bCurLoading;
+			LoadingStartMs = bCurLoading ? GetTickCount64() : 0;
+			LoadingDiagLogged = false;
+		}
 
-			if (!GraceInitialized)
-			{
-				GraceWorld = GVars.World;
-				GraceInitialized = true;
-			}
-			else if (GVars.World != GraceWorld)
-			{
-				DX12::Log("[frame %d] world changed (%p -> %p), overlay paused for 120 frames", TraceFrame, (void*)GraceWorld, (void*)GVars.World);
-				GraceWorld = GVars.World;
-				GraceFramesLeft = 120;
-			}
+		if (bCurLoading && !LoadingDiagLogged && LoadingStartMs != 0 && (GetTickCount64() - LoadingStartMs) >= 6000)
+		{
+			LoadingDiagLogged = true;
+			LogLoadingDiag("6s");
+		}
 
-			if (!GVars.World || !GVars.Level || GraceFramesLeft > 0)
-			{
-				if (GraceFramesLeft > 0) GraceFramesLeft--;
-				OutSkipRender = true;
-				Timing.T2 = Timing.T1;
-				Timing.T3 = Timing.T1;
-				return;
-			}
+		if (!GraceInitialized)
+		{
+			GraceWorld = GVars.World;
+			GraceInitialized = true;
+		}
+		else if (GVars.World != GraceWorld)
+		{
+			DX12::Log("[frame %d] world changed (%p -> %p), overlay paused for 120 frames", TraceFrame, (void*)GraceWorld, (void*)GVars.World);
+			GraceWorld = GVars.World;
+			GraceFramesLeft = 120;
+		}
+
+		if (!GVars.World || !GVars.Level || GraceFramesLeft > 0)
+		{
+			if (GraceFramesLeft > 0) GraceFramesLeft--;
+			OutSkipRender = true;
+			Timing.T2 = Timing.T1;
+			Timing.T3 = Timing.T1;
+			return;
 		}
 
 		GUI::RenderMenu();
@@ -232,10 +306,12 @@ namespace
 
 		RunFrameCheats(TraceFrame, bTrace, Utils::bIsLoading, Timing);
 
-		if (GUI::TriggerBotKey != ImGuiKey_None && ImGui::IsKeyPressed(GUI::TriggerBotKey, false))
+		static bool TriggerKeyWasDown = false;
+		if (GUI::TriggerBotKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::TriggerBotKey, TriggerKeyWasDown))
 			CVars.TriggerBot = !CVars.TriggerBot;
 
-		if (GUI::ESPKey != ImGuiKey_None && ImGui::IsKeyPressed(GUI::ESPKey, false))
+		static bool EspKeyWasDown = false;
+		if (GUI::ESPKey != ImGuiKey_None && IsHotkeyPressedEdge(GUI::ESPKey, EspKeyWasDown))
 			CVars.ESP = !CVars.ESP;
 
 		Timing.T3 = QpcSeconds();
@@ -269,212 +345,16 @@ namespace
 	}
 }
 
-LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-	AtomicScope Scope(g_WndProcCount);
-
-	if (!Cleaning.load())
-	{
-		if (ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam))
-			return true;
-
-		if (GUI::ShowMenu) {
-			// Block these messages from the game when menu is open
-			switch (uMsg) {
-				case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
-				case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
-				case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
-				case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_CHAR:
-				case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
-					return true;
-			}
-		}
-
-		if (uMsg == WM_KEYUP && wParam == VK_END) {
-			Cleaning.store(true);
-			return TRUE;
-		}
-	}
-
-	WNDPROC NextProc = oWndProc;
-	if (NextProc)
-		return CallWindowProc(NextProc, hWnd, uMsg, wParam, lParam);
-	return DefWindowProc(hWnd, uMsg, wParam, lParam);
-}
-
-HRESULT __stdcall Engine::hkResizeBuffers(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags)
+void TickOverlayFrame()
 {
-	AtomicScope Scope(g_ResizeCount);
-
-	if (Cleaning.load())
-		return Engine::oResizeBuffers(pSwapChain, BufferCount, Width, Height, NewFormat, SwapChainFlags);
-
-	Resizing.store(true);
-	
-	// Wait for any active Present processing to finish with a timeout
-	int timeout = 1000; // 1 second max
-	while (g_PresentCount.load() > 0 && timeout-- > 0)
-		Sleep(1); 
-
-	if (Engine::bD3D12)
-	{
-		DX12::ResizeBegin();
-		const HRESULT hr12 = Engine::oResizeBuffers(pSwapChain, BufferCount, Width, Height, NewFormat, SwapChainFlags);
-		if (SUCCEEDED(hr12))
-		{
-			pSwapChain->GetDesc(&Engine::sd);
-			DX12::ResizeEnd(pSwapChain);
-			if (ImGui::GetCurrentContext())
-				ImGui::GetIO().DisplaySize = ImVec2((float)Width, (float)Height);
-		}
-		Resizing.store(false);
-		return hr12;
-	}
-
-	if (Engine::pRenderTargetView) {
-		Engine::pRenderTargetView->Release();
-		Engine::pRenderTargetView = nullptr;
-	}
-
-	if (ImGui::GetCurrentContext())
-		ImGui_ImplDX11_InvalidateDeviceObjects();
-
-	HRESULT hr = Engine::oResizeBuffers(pSwapChain, BufferCount, Width, Height, NewFormat, SwapChainFlags);
-
-	if (SUCCEEDED(hr))
-	{
-		pSwapChain->GetDesc(&Engine::sd);
-
-		ID3D11Texture2D* pBackBuffer = nullptr;
-		if (SUCCEEDED(pSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&pBackBuffer))) {
-			Engine::pDevice->CreateRenderTargetView(pBackBuffer, nullptr, &Engine::pRenderTargetView);
-			pBackBuffer->Release();
-		}
-
-		if (ImGui::GetCurrentContext())
-		{
-			ImGui_ImplDX11_CreateDeviceObjects();
-			ImGui::GetIO().DisplaySize = ImVec2((float)Width, (float)Height);
-		}
-	}
-
-	Resizing.store(false);
-	return hr;
-}
-
-static void UnhookResizeBuffers()
-{
-	// ResizeBuffers is hooked via MinHook; MH_DisableHook(MH_ALL_HOOKS) restores it.
-}
-
-static std::atomic<bool> g_InsidePresent{ false };
-static std::atomic<uint64_t> g_PresentTotalCalls{ 0 };
-static std::atomic<uint64_t> g_Present1TotalCalls{ 0 };
-
-static void RunPresentOverlay(IDXGISwapChain* SwapChain, const char* EntryTag)
-{
-	static bool platformReady = false;
-	static int callCount = 0;
-
-	if (!init)
-	{
-		++callCount;
-
-		SwapChain->GetDesc(&Engine::sd);
-		HWND hwnd = Engine::sd.OutputWindow;
-
-		ID3D11Device* Device11 = nullptr;
-		const bool bD3D11 = SUCCEEDED(SwapChain->GetDevice(__uuidof(ID3D11Device), (void**)&Device11)) && Device11 != nullptr;
-
-		static bool FirstPresentLogged = false;
-		if (!FirstPresentLogged)
-		{
-			FirstPresentLogged = true;
-			void** scVtbl = *reinterpret_cast<void***>(SwapChain);
-			void* scVtbl8 = scVtbl ? scVtbl[8] : nullptr;
-			DX12::Log("[Init] first %s SwapChain=%p scVtbl8=%p hwnd=%p bD3D11=%d", EntryTag, (void*)SwapChain, scVtbl8, (void*)hwnd, (int)bD3D11);
-		}
-
-		if (bD3D11)
-		{
-			Engine::pDevice = Device11;
-			Engine::pSwapChain = SwapChain;
-			Engine::pDevice->GetImmediateContext(&Engine::pContext);
-			Engine::HookResizeBuffers();
-
-			if (Engine::InitImGui(hwnd))
-			{
-				Engine::bD3D12 = false;
-				if (hwnd) {
-					g_hWnd = hwnd;
-					oWndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
-				}
-				init = true;
-			}
-		}
-		else
-		{
-			if (!platformReady)
-			{
-				platformReady = Engine::InitImGuiCommon(hwnd);
-				DX12::Log("[Init] InitImGuiCommon result=%d", (int)platformReady);
-			}
-
-			if (platformReady && DX12::SafeInit(hwnd, SwapChain))
-			{
-				Engine::bD3D12 = true;
-				Engine::pSwapChain = SwapChain;
-				Engine::HookResizeBuffers();
-
-				if (hwnd) {
-					g_hWnd = hwnd;
-					oWndProc = (WNDPROC)SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
-				}
-				init = true;
-			}
-		}
-
-		if (!init && (callCount == 1 || callCount == 2 || callCount == 5 || callCount == 15))
-		{
-			DX12::Log("[Init] %s call=%d init=%d platform=%d dx12Active=%d",
-				EntryTag, callCount, (int)init, (int)platformReady, (int)DX12::IsActive());
-		}
-	}
-
-	const bool bBackendReady = Engine::bD3D12 ? DX12::IsActive() : (Engine::pRenderTargetView != nullptr);
-
-	if (!init || !ImGui::GetCurrentContext() || !bBackendReady)
-		return;
-
-	// Update display size
-	ImGui::GetIO().DisplaySize = ImVec2((float)Engine::sd.BufferDesc.Width, (float)Engine::sd.BufferDesc.Height);
-	GVars.ScreenSize = ImGui::GetIO().DisplaySize;
-
-	// Robust Input Handling
-	static bool menu_key_was_down = false;
-	bool menu_key_is_down = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
-	if (menu_key_is_down && !menu_key_was_down)
-	{
-		GUI::ShowMenu = !GUI::ShowMenu;
-		ImGui::GetIO().MouseDrawCursor = GUI::ShowMenu;
-
-		if (!GUI::ShowMenu && MiscSettings.ShouldAutoSave && SettingsLoaded)
-			ConfigManager::SaveSettings();
-	}
-	menu_key_was_down = menu_key_is_down;
-
 	if (Frames > 0 && Frames % 3000 == 0 && MiscSettings.ShouldAutoSave && SettingsLoaded)
 	{
 		ConfigManager::SaveSettings();
 	}
 	Frames++;
 
-	if (Engine::bD3D12) DX12::NewFrame();
-	else ImGui_ImplDX11_NewFrame();
-	ImGui_ImplWin32_NewFrame();
-	ImGui::NewFrame();
-
 	static int TraceFrame = 0;
-	const bool bTrace = Engine::bD3D12 && (TraceFrame < 8);
+	const bool bTrace = (TraceFrame < 8);
 	if (bTrace) DX12::Log("[frame %d] frame begin", TraceFrame);
 
 	const double PerfT0 = QpcSeconds();
@@ -487,44 +367,24 @@ static void RunPresentOverlay(IDXGISwapChain* SwapChain, const char* EntryTag)
 	const double PerfT2 = Timing.T2;
 	const double PerfT3 = Timing.T3;
 	const double PerfEsp = Timing.Esp;
-
-	if (bSkipRender)
-	{
-		ImGui::EndFrame();
-		return;
-	}
-
-	ImGui::Render();
 	const double PerfT4 = QpcSeconds();
-	if (bTrace) DX12::Log("[frame %d] draw data=%p", TraceFrame, (void*)ImGui::GetDrawData());
 
-	if (Engine::bD3D12) {
-		DX12::SafeRender(SwapChain);
-		if (bTrace) DX12::Log("[frame %d] rendered", TraceFrame);
-	}
-	else if (Engine::pRenderTargetView) {
-		Engine::pContext->OMSetRenderTargets(1, &Engine::pRenderTargetView, nullptr);
-		ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-	}
-	const double PerfT5 = QpcSeconds();
-
+	if (!bSkipRender)
 	{
-		static double Acc[6] = {};
+		static double Acc[5] = {};
 		static int PerfFrames = 0;
 
 		Acc[0] += PerfT1 - PerfT0;
 		Acc[1] += PerfT2 - PerfT1;
 		Acc[2] += PerfEsp;
 		Acc[3] += (PerfT3 - PerfT2) - PerfEsp;
-		Acc[4] += PerfT4 - PerfT3;
-		Acc[5] += PerfT5 - PerfT4;
+		Acc[4] += PerfT4 - PerfT0;
 
 		if (++PerfFrames >= 1800)
 		{
 			const double Scale = 1000.0 / PerfFrames;
-			DX12::Log("[perf] vars=%.2fms menu=%.2fms esp=%.2fms cheats=%.2fms imgui=%.2fms submit=%.2fms total=%.2fms actors=%zu",
-				Acc[0] * Scale, Acc[1] * Scale, Acc[2] * Scale, Acc[3] * Scale, Acc[4] * Scale, Acc[5] * Scale,
-				(Acc[0] + Acc[1] + Acc[2] + Acc[3] + Acc[4] + Acc[5]) * Scale,
+			DX12::Log("[perf] vars=%.2fms menu=%.2fms esp=%.2fms cheats=%.2fms logicTotal=%.2fms actors=%zu",
+				Acc[0] * Scale, Acc[1] * Scale, Acc[2] * Scale, Acc[3] * Scale, Acc[4] * Scale,
 				Utils::GetActorsSnapshot().size());
 
 			for (double& Value : Acc) Value = 0.0;
@@ -534,58 +394,6 @@ static void RunPresentOverlay(IDXGISwapChain* SwapChain, const char* EntryTag)
 
 	TraceFrame++;
 }
-
-HRESULT __stdcall Engine::hkPresent(IDXGISwapChain* SwapChain, UINT SyncInterval, UINT Flags)
-{
-	g_PresentTotalCalls.fetch_add(1, std::memory_order_relaxed);
-	AtomicScope PresentScope(g_PresentCount);
-
-	if (Cleaning.load() || Resizing.load())
-		return Engine::oPresent(SwapChain, SyncInterval, Flags);
-
-	if (g_InsidePresent.exchange(true))
-	{
-		static bool LoggedSkip = false;
-		if (!init && !LoggedSkip)
-		{
-			LoggedSkip = true;
-			DX12::Log("[Init] hkPresent skipped: g_InsidePresent already true");
-		}
-		return Engine::oPresent(SwapChain, SyncInterval, Flags);
-	}
-
-	RunPresentOverlay(SwapChain, "hkPresent");
-
-	g_InsidePresent.store(false);
-	return Engine::oPresent(SwapChain, SyncInterval, Flags);
-}
-
-HRESULT __stdcall Engine::hkPresent1(IDXGISwapChain1* SwapChain, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS* PresentParameters)
-{
-	g_Present1TotalCalls.fetch_add(1, std::memory_order_relaxed);
-	AtomicScope PresentScope(g_PresentCount);
-
-	if (Cleaning.load() || Resizing.load())
-		return Engine::oPresent1(SwapChain, SyncInterval, PresentFlags, PresentParameters);
-
-	if (g_InsidePresent.exchange(true))
-	{
-		static bool LoggedSkip1 = false;
-		if (!init && !LoggedSkip1)
-		{
-			LoggedSkip1 = true;
-			DX12::Log("[Init] hkPresent1 skipped: g_InsidePresent already true");
-		}
-		return Engine::oPresent1(SwapChain, SyncInterval, PresentFlags, PresentParameters);
-	}
-
-	RunPresentOverlay(SwapChain, "hkPresent1");
-
-	g_InsidePresent.store(false);
-	return Engine::oPresent1(SwapChain, SyncInterval, PresentFlags, PresentParameters);
-}
-
-
 
 static HANDLE g_UnloadEvent = nullptr;
 
@@ -630,35 +438,19 @@ static void Cleanup(HMODULE hModule)
 	CVars.LobbyWeapons = false;
 	CVars.NonLethalBullets = false;
 	CVars.KindGun = false;
+	CVars.CustomArmourSlots = false;
 
-	// Restore WndProc only if we are still the top subclass; keep oWndProc valid for passthrough
-	if (g_hWnd && oWndProc) {
-		if (GetWindowLongPtr(g_hWnd, GWLP_WNDPROC) == (LONG_PTR)WndProc)
-		{
-			SetWindowLongPtr(g_hWnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
-		}
-		else
-		{
-			bCanUnloadModule = false;
-			DX12::Log("[Cleanup] WndProc subclassed by another overlay; skipping FreeLibrary for safety");
-		}
-		g_hWnd = nullptr;
-	}
+	// Stop standalone overlay window & private D3D11/DirectComposition resources first
+	OverlayWindow::Stop();
 
-	UnhookResizeBuffers();
-
-	// Disable hooks first, then drain all in-flight hook invocations before removing trampolines.
+	// Only game-logic hooks remain (ProcessEvent / LobbyFiringRange / SteamPersonaName) — zero DXGI hooks!
 	MH_DisableHook(MH_ALL_HOOKS);
 
 	auto AreAllHooksDrained = []() -> bool
 	{
-		return g_PresentCount.load() == 0 &&
-			g_ResizeCount.load() == 0 &&
-			g_WndProcCount.load() == 0 &&
-			g_ProcessEventCount.load() == 0 &&
+		return g_ProcessEventCount.load() == 0 &&
 			g_LobbyFiringRangeHookCount.load() == 0 &&
-			g_SteamNameHookCount.load() == 0 &&
-			DX12::InFlightCommandLists() == 0;
+			g_SteamNameHookCount.load() == 0;
 	};
 
 	for (int attempt = 0; attempt < 2; attempt++)
@@ -672,10 +464,8 @@ static void Cleanup(HMODULE hModule)
 	if (!AreAllHooksDrained())
 	{
 		bCanUnloadModule = false;
-		DX12::Log("[Cleanup] hooks still in flight (present=%d resize=%d wndproc=%d pe=%d lobby=%d steam=%d exec=%d); skipping FreeLibrary for safety",
-			g_PresentCount.load(), g_ResizeCount.load(), g_WndProcCount.load(),
-			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(),
-			g_SteamNameHookCount.load(), DX12::InFlightCommandLists());
+		DX12::Log("[Cleanup] hooks still in flight (pe=%d lobby=%d steam=%d); skipping FreeLibrary for safety",
+			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(), g_SteamNameHookCount.load());
 	}
 
 	if (bCanUnloadModule)
@@ -695,42 +485,11 @@ static void Cleanup(HMODULE hModule)
 		}
 	}
 
-	DX12::SafeShutdown();
-	if (ImGui::GetCurrentContext()) {
-		ImGuiIO& io = ImGui::GetIO();
-		if (!Engine::bD3D12 && io.BackendRendererUserData != nullptr)
-			ImGui_ImplDX11_Shutdown();
-		if (io.BackendPlatformUserData != nullptr)
-			ImGui_ImplWin32_Shutdown();
-		ImGui::DestroyContext();
-	}
-
-	if (Engine::pRenderTargetView) {
-		Engine::pRenderTargetView->Release();
-		Engine::pRenderTargetView = nullptr;
-	}
-	if (Engine::pContext) {
-		Engine::pContext->Release();
-		Engine::pContext = nullptr;
-	}
-	if (Engine::pDevice) {
-		Engine::pDevice->Release();
-		Engine::pDevice = nullptr;
-	}
-	Engine::pSwapChain = nullptr;
-
 	if (g_UnloadEvent)
 	{
 		CloseHandle(g_UnloadEvent);
 		g_UnloadEvent = nullptr;
 	}
-
-	std::cout << "Cleaning up...\n";
-
-	// Clean up console
-	FILE* NullStream = nullptr;
-	freopen_s(&NullStream, "NUL", "w", stdout);
-	FreeConsole();
 
 	if (bCanUnloadModule)
 	{
@@ -748,27 +507,10 @@ static void Cleanup(HMODULE hModule)
 
 DWORD MainThread(HMODULE hModule)
 {
-	AllocConsole();
-	FILE* Dummy;
-	freopen_s(&Dummy, "CONOUT$", "w", stdout);
-
-	HANDLE hConsoleIn = GetStdHandle(STD_INPUT_HANDLE);
-	if (hConsoleIn && hConsoleIn != INVALID_HANDLE_VALUE)
-	{
-		DWORD Mode = 0;
-		if (GetConsoleMode(hConsoleIn, &Mode))
-		{
-			Mode &= ~ENABLE_QUICK_EDIT_MODE;
-			Mode |= ENABLE_EXTENDED_FLAGS;
-			SetConsoleMode(hConsoleIn, Mode);
-		}
-	}
-
 	g_UnloadEvent = CreateEventW(nullptr, TRUE, FALSE, L"Local\\ReadyOrNot_Enhanced_Unload");
 	if (g_UnloadEvent)
 		ResetEvent(g_UnloadEvent);
 
-	std::cout << "Cheat Injecting...\n";
 	DX12::ResetLog();
 	DX12::Log("[Init] MainThread start (hModule=%p)", (void*)hModule);
 
@@ -801,36 +543,42 @@ DWORD MainThread(HMODULE hModule)
 		return 0;
 	}
 
-	Hooks::HookSteamPersonaName();
-
-	Sleep(1000); // Wait a second to ensure everything is loaded	
-
-	if (!Engine::HookPresent())
+	if (!OverlayWindow::Start(hModule, TickOverlayFrame))
 	{
-		printf("[ERROR] Failed to initialize engine hooks.\n");
-		DX12::Log("[Init] Engine::HookPresent failed");
+		printf("[ERROR] Failed to initialize standalone overlay window.\n");
+		DX12::Log("[Init] OverlayWindow::Start failed");
 		Cleaning.store(true);
 		Cleanup(hModule);
 		return 0;
 	}
 	else
 	{
-		printf("Engine hooks initialized successfully.\n");
-		DX12::Log("[Init] Engine::HookPresent ok (PresentAddr=%p)", Engine::PresentAddr);
+		printf("Standalone overlay window thread started.\n");
+		DX12::Log("[Init] OverlayWindow::Start launched");
 	}
 
-	Sleep(1000); // Wait a second to ensure everything is loaded	
+	const bool bSteamHooked = Hooks::HookSteamPersonaName();
+	DX12::Log("[Init] Hooks::HookSteamPersonaName queued=%d", (int)bSteamHooked);
+
+	const bool bPeHooked = Hooks::HookProcessEvent();
+	DX12::Log("[Init] Hooks::HookProcessEvent queued=%d", (int)bPeHooked);
+
+	const bool bLobbyRangeHooked = Hooks::HookLobbyFiringRange();
+	DX12::Log("[Init] Hooks::HookLobbyFiringRange queued=%d", (int)bLobbyRangeHooked);
+
+	const MH_STATUS ApplyStatus = MH_ApplyQueued();
+	DX12::Log("[Init] MH_ApplyQueued result=%d", (int)ApplyStatus);
 
 	std::cout << "Cheat Injected\n";
 
-	const bool bPeHooked = Hooks::HookProcessEvent();
-	DX12::Log("[Init] Hooks::HookProcessEvent result=%d", (int)bPeHooked);
-
-	const bool bLobbyRangeHooked = Hooks::HookLobbyFiringRange();
-	DX12::Log("[Init] Hooks::HookLobbyFiringRange result=%d", (int)bLobbyRangeHooked);
-
 	while (!Cleaning.load())
 	{
+		if (OverlayWindow::HasFailed())
+		{
+			DX12::Log("[Init] OverlayWindow failed during startup; triggering cleanup");
+			Cleaning.store(true);
+			break;
+		}
 		if (g_UnloadEvent)
 		{
 			if (WaitForSingleObject(g_UnloadEvent, 100) == WAIT_OBJECT_0)
@@ -844,7 +592,7 @@ DWORD MainThread(HMODULE hModule)
 			Sleep(100);
 		}
 	}
-	
+
 	Cleanup(hModule);
 
 	return 0;

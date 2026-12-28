@@ -39,7 +39,7 @@ namespace Localization
         CurrentLanguage = GetSystemLanguage();
         
         // Populate dictionary with some core strings as examples
-        AddString("MENU_TITLE", "Ready or Not Free Cheat - PeachMarrow12", (const char*)u8"Ready or Not 免费辅助 - PeachMarrow12");
+        AddString("MENU_TITLE", "Ready or Not Free Cheat - PeachMarrow12 / Yuko1997", (const char*)u8"Ready or Not 免费辅助 - PeachMarrow12 / Yuko1997");
         AddString("TAB_ABOUT", "About", (const char*)u8"关于");
         AddString("TAB_PLAYER", "Player", (const char*)u8"玩家");
         AddString("TAB_WEAPON", "Weapon", (const char*)u8"武器");
@@ -69,7 +69,6 @@ namespace Localization
         AddString("GIVE_SUPER_SPEED", "Give Super Speed", (const char*)u8"赋予极速");
         AddString("HOST_ONLY_IF_YOU_ARE_NOT_THE_HOST_THIS_FEATURE_WILL_NOT_FUNCTION", "Host Only - If you are not the host, this feature will not function.", (const char*)u8"仅限房主 (Host Only) - 如果你不是房主，此功能将不起作用。");
         AddString("LANGUAGE", "Language", (const char*)u8"语言 (Language)");
-        AddString("READY_OR_NOT_FREE_CHEAT_PEACHMARROW12", "Ready or Not Free Cheat - PeachMarrow12", (const char*)u8"Ready or Not 免费辅助 - PeachMarrow12");
         AddString("VERSION_D_D_D", "Version %d.%d.%d", (const char*)u8"版本 %d.%d.%d");
         AddString("THANKS_FOR_USING_THIS_CHEAT_S", "Thanks for using this cheat, %s!", (const char*)u8"感谢使用此辅助, %s!");
         AddString("USERNAME_NOT_FOUND_BUT_THANKS_FOR_USING_ANYWAY", "Username not found, but thanks for using anyway!", (const char*)u8"未找到用户名，但仍感谢使用！");
@@ -90,6 +89,9 @@ namespace Localization
         AddString("APPLY_CUSTOM_NAME", "Apply ID", (const char*)u8"应用ID");
         AddString("RESTORE_ORIGINAL_NAME", "Restore Original", (const char*)u8"恢复原ID");
         AddString("CURRENT_INGAME_ID_S", "Current In-Game ID: %s", (const char*)u8"当前游戏中ID: %s");
+        AddString("CUSTOM_ARMOUR_SLOTS", "Custom Armour Slots", (const char*)u8"修改装备槽位");
+        AddString("CUSTOM_ARMOUR_SLOTS_TOOLTIP", "Overrides TotalSlots on all SWAT armours so you can carry more magazines, grenades, and tactical gear in the loadout workbench. Restores originals when disabled.", (const char*)u8"修改所有护甲（无甲/防刺/轻甲/重甲）的总装备槽位上限，可在装备台携带更多弹匣、手雷与战术道具；关闭后自动恢复原槽位。");
+        AddString("ARMOUR_SLOTS_COUNT", "Total Slots", (const char*)u8"总装备槽位");
         AddString("WEAPON", "Weapon", (const char*)u8"武器");
         AddString("INFINITE_AMMO", "Infinite Ammo", (const char*)u8"无限弹药");
         AddString("REMOVE_RECOIL", "Remove Recoil", (const char*)u8"移除后坐力");
@@ -224,7 +226,5 @@ namespace Localization
         AddString("AIM_KEY", "Aim Key", (const char*)u8"选择锁定目标按键");
         AddString("SECRET_FEATURES", "Secret Features", (const char*)u8"秘密功能 (Secret Features)");
         AddString("THIS_OPTION_IS_FOR_DEVELOPMENT_ONLY", "This option is for development only.", (const char*)u8"此选项仅供开发使用。");
-        AddString("YOU_CAN_FIND_ME_ON_UNKNOWNCHEATS_ME_ID_PEACHMARROW13", "You can find me on UnknownCheats.me, ID: Peachmarrow13.", (const char*)u8"你可以在 UnknownCheats.me 上找到我，ID 为 Peachmarrow13。");
-        AddString("THIS_CHEAT_IS_RELEASED_FOR_FREE_ON_UNKNOWNCHEATS_ME_DO_NOT_DOWNLOAD_FROM_ELSEWHERE", "This cheat is released for free on UnknownCheats.me, do not download from elsewhere.", (const char*)u8"此辅助在 UnknownCheats.me 免费发布，请勿从其他任何地方下载。");
     }
 }

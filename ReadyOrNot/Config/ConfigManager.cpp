@@ -78,6 +78,8 @@ namespace
 
 		SanitizeFloat(CVars.FOV, 1.0f, 180.0f, 120.0f);
 		SanitizeFloat(CVars.Speed, 0.1f, 100.0f, 1.0f);
+		if (CVars.ArmourSlots < 1) CVars.ArmourSlots = 1;
+		if (CVars.ArmourSlots > 50) CVars.ArmourSlots = 50;
 		if (CVars.KindGun && CVars.NonLethalBullets)
 			CVars.NonLethalBullets = false;
 
@@ -249,6 +251,8 @@ std::string SerializeSettings()
 	PUT_B("cvars", NonLethalBullets, CVars.NonLethalBullets);
 	PUT_B("cvars", KindGun, CVars.KindGun);
 	PUT_B("cvars", CustomPlayerName, CVars.CustomPlayerName);
+	PUT_B("cvars", CustomArmourSlots, CVars.CustomArmourSlots);
+	PUT_I("cvars", ArmourSlots, CVars.ArmourSlots);
 
 	Out << "\n[text]\n";
 	PUT_S("text", AimbotBone, TextVars.AimbotBone);
@@ -467,6 +471,8 @@ void ConfigManager::LoadSettings()
 	GetBool("cvars.NonLethalBullets", CVars.NonLethalBullets);
 	GetBool("cvars.KindGun", CVars.KindGun);
 	GetBool("cvars.CustomPlayerName", CVars.CustomPlayerName);
+	GetBool("cvars.CustomArmourSlots", CVars.CustomArmourSlots);
+	GetInt("cvars.ArmourSlots", CVars.ArmourSlots);
 
 	GetString("text.AimbotBone", TextVars.AimbotBone);
 	GetString("text.SilentAimBone", TextVars.SilentAimBone);

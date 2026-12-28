@@ -135,6 +135,8 @@ namespace
 		ImVec2 Pos;
 		ImU32 Color;
 		std::string Text;
+		float FontScale = 1.0f;
+		bool CenterY = false;
 	};
 
 	struct EspFrameSnapshot
@@ -261,7 +263,12 @@ namespace
 
 					if (!bAlreadyCollected)
 					{
-						const FVector WeaponLoc = Weapon->K2_GetActorLocation();
+						FVector WeaponLoc = Weapon->K2_GetActorLocation();
+						USkeletalMeshComponent* ItemMesh = Weapon->ItemMesh;
+						if (ItemMesh && !IsBadReadPtr(ItemMesh, sizeof(void*)) && ItemMesh->VTable && UKismetSystemLibrary::IsValid(ItemMesh))
+						{
+							WeaponLoc = ItemMesh->K2_GetComponentLocation();
+						}
 						if (!bHasPov || PovLoc.GetDistanceTo(WeaponLoc) <= 15000.0f)
 						{
 							ImVec2 WeaponScreen;
@@ -285,8 +292,8 @@ namespace
 									}
 								}
 
-								Out.Circles.push_back({ WeaponScreen, 3.0f, WeaponColor, true, 1.5f });
-								Out.Texts.push_back({ ImVec2(WeaponScreen.x + 6.0f, WeaponScreen.y - 6.0f), WeaponColor, std::move(Label) });
+								Out.Circles.push_back({ WeaponScreen, 2.5f, WeaponColor, true, 1.5f });
+								Out.Texts.push_back({ ImVec2(WeaponScreen.x + 5.0f, WeaponScreen.y), WeaponColor, std::move(Label), 0.72f, true });
 							}
 						}
 					}
@@ -651,8 +658,23 @@ void Cheats::RenderESP()
 				DrawList->AddCircle(Circle.Center, Circle.Radius, Circle.Color, 0, Circle.Thickness);
 		}
 
+		ImFont* Font = ImGui::GetFont();
+		const float BaseFontSize = ImGui::GetFontSize();
 		for (const auto& Text : Local.Texts)
-			DrawList->AddText(Text.Pos, Text.Color, Text.Text.c_str());
+		{
+			if (Text.FontScale > 0.0f && Text.FontScale != 1.0f && Font)
+			{
+				const float ScaledSize = BaseFontSize * Text.FontScale;
+				ImVec2 Pos = Text.Pos;
+				if (Text.CenterY)
+					Pos.y -= ScaledSize * 0.5f;
+				DrawList->AddText(Font, ScaledSize, Pos, Text.Color, Text.Text.c_str());
+			}
+			else
+			{
+				DrawList->AddText(Text.Pos, Text.Color, Text.Text.c_str());
+			}
+		}
 	}
 
 	if (ESPSettings.BulletTracers && GVars.PlayerController)

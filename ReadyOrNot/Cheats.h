@@ -127,6 +127,8 @@ struct CVarsstruct
 	bool NonLethalBullets = false;
 	bool KindGun = false;
 	bool CustomPlayerName = false;
+	bool CustomArmourSlots = false;
+	int ArmourSlots = 25;
 } inline CVars;
 
 inline constexpr float kKindGunHealthBuffer = 2000.0f;
@@ -191,6 +193,7 @@ struct Cheats
 	static std::string GetCachedPlayerName();
 	static void SyncCustomPlayerNameBuffer();
 	static bool CopyCustomPlayerNameUtf8(char* OutBuf, size_t BufSize);
+	static void UpdateCustomArmourSlots();
 	static void SetPlayerSpeed();
 	static void SilentAim(void* Params, bool bIsServerOnFire = false, ABaseMagazineWeapon* Weapon = nullptr);
 	static void AddMag();

@@ -720,7 +720,7 @@ bool Hooks::HookProcessEvent()
 		return false;
 	}
 
-	if (MH_EnableHook(ProcessEventAddr) != MH_OK)
+	if (MH_QueueEnableHook(ProcessEventAddr) != MH_OK)
 		return false;
 
 	return true;
@@ -742,8 +742,8 @@ bool Hooks::HookLobbyFiringRange()
 		&hkIsInLobbyFiringRange,
 		reinterpret_cast<void**>(&oIsInLobbyFiringRange)
 	) == MH_OK);
-	const bool bEnabled = bCreated && (MH_EnableHook(Target) == MH_OK);
-	DX12::Log("[Init] HookLobbyFiringRange target=%p (rva=0x%llX) ok=%d", Target, Rva, (int)bEnabled);
+	const bool bEnabled = bCreated && (MH_QueueEnableHook(Target) == MH_OK);
+	DX12::Log("[Init] HookLobbyFiringRange target=%p (rva=0x%llX) queued=%d", Target, Rva, (int)bEnabled);
 	return bEnabled;
 }
 
@@ -819,7 +819,7 @@ bool Hooks::HookSteamPersonaName()
 	{
 		c0 = MH_CreateHook(GetPersonaTarget, &hkGetPersonaName, reinterpret_cast<void**>(&oGetPersonaName));
 		if (c0 == MH_OK || c0 == MH_ERROR_ALREADY_CREATED)
-			e0 = MH_EnableHook(GetPersonaTarget);
+			e0 = MH_QueueEnableHook(GetPersonaTarget);
 	}
 
 	MH_STATUS c7 = MH_ERROR_DISABLED, e7 = MH_ERROR_DISABLED;
@@ -827,7 +827,7 @@ bool Hooks::HookSteamPersonaName()
 	{
 		c7 = MH_CreateHook(GetFriendPersonaTarget, &hkGetFriendPersonaName, reinterpret_cast<void**>(&oGetFriendPersonaName));
 		if (c7 == MH_OK || c7 == MH_ERROR_ALREADY_CREATED)
-			e7 = MH_EnableHook(GetFriendPersonaTarget);
+			e7 = MH_QueueEnableHook(GetFriendPersonaTarget);
 	}
 
 	DX12::Log("[Init] HookSteamPersonaName friends=%p steamId=%llu getPersona=%p(%d/%d) getFriend=%p(%d/%d)",
@@ -836,6 +836,6 @@ bool Hooks::HookSteamPersonaName()
 		GetPersonaTarget, (int)c0, (int)e0,
 		GetFriendPersonaTarget, (int)c7, (int)e7);
 
-	return (e0 == MH_OK || e0 == MH_ERROR_ENABLED);
+	return (e0 == MH_OK);
 }
 

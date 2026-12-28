@@ -12,6 +12,9 @@ namespace
 	std::atomic<bool> g_NonLethalPending{ false };
 	std::atomic<bool> g_CustomPlayerNamePending{ false };
 	std::atomic<uint64_t> g_CustomNameRevision{ 0 };
+	std::atomic<bool> g_ArmourSlotsPending{ false };
+	std::mutex g_ArmourSlotsBackupMutex;
+	std::unordered_map<ASWATArmour*, int32> g_SavedArmourSlots;
 	std::mutex g_CustomNameStateMutex;
 	std::string g_OriginalPlayerName;
 	std::string g_CurrentDisplayPlayerName;
@@ -622,6 +625,7 @@ void Cheats::ClearPendingWorldQueues()
 		g_LobbyWeaponsPending.store(false, std::memory_order_release);
 		g_NonLethalPending.store(false, std::memory_order_release);
 		g_CustomPlayerNamePending.store(false, std::memory_order_release);
+		g_ArmourSlotsPending.store(false, std::memory_order_release);
 		g_LastServerLowReadyMs = 0;
 	}
 	{
@@ -2656,4 +2660,198 @@ std::string Cheats::GetCachedPlayerName()
 {
 	std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
 	return g_CurrentDisplayPlayerName;
+}
+
+namespace
+{
+	int SafePatchAllArmourSlotsRaw(
+		int32 TargetSlots,
+		ASWATArmour** OutPtrs,
+		int32* OutOrigSlots,
+		int32 MaxOut,
+		int32* OutCount)
+	{
+		if (OutCount) *OutCount = 0;
+		int Modified = 0;
+		int Found = 0;
+		__try
+		{
+			TUObjectArray* Objects = UObject::GObjects.GetTypedPtr();
+			UClass* ArmourClass = ASWATArmour::StaticClass();
+			if (!Objects || !ArmourClass)
+				return 0;
+
+			const int32 Total = Objects->Num();
+			for (int32 i = 0; i < Total; ++i)
+			{
+				UObject* Obj = Objects->GetByIndex(i);
+				if (!Obj || IsBadReadPtr(Obj, sizeof(void*)) || !Obj->VTable || !Obj->Class)
+					continue;
+				if (!Obj->IsA(ArmourClass))
+					continue;
+
+				ASWATArmour* Armour = static_cast<ASWATArmour*>(Obj);
+				const int32 CurSlots = Armour->TotalSlots;
+				if (OutPtrs && OutOrigSlots && Found < MaxOut)
+				{
+					OutPtrs[Found] = Armour;
+					OutOrigSlots[Found] = CurSlots;
+					++Found;
+				}
+
+				if (CurSlots != TargetSlots)
+				{
+					Armour->TotalSlots = TargetSlots;
+					++Modified;
+				}
+			}
+
+			if (OutCount) *OutCount = Found;
+			return Modified;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafePatchAllArmourSlotsRaw exception 0x%08X", GetExceptionCode());
+			if (OutCount) *OutCount = Found;
+			return Modified;
+		}
+	}
+
+	int SafeRestoreArmourSlotsRaw(
+		ASWATArmour* const* Ptrs,
+		const int32* OrigSlots,
+		int32 Count)
+	{
+		if (!Ptrs || !OrigSlots || Count <= 0)
+			return 0;
+
+		int Restored = 0;
+		__try
+		{
+			TUObjectArray* Objects = UObject::GObjects.GetTypedPtr();
+			UClass* ArmourClass = ASWATArmour::StaticClass();
+			if (!Objects || !ArmourClass)
+				return 0;
+
+			const int32 Total = Objects->Num();
+			for (int32 i = 0; i < Total; ++i)
+			{
+				UObject* Obj = Objects->GetByIndex(i);
+				if (!Obj || IsBadReadPtr(Obj, sizeof(void*)) || !Obj->VTable || !Obj->Class)
+					continue;
+				if (!Obj->IsA(ArmourClass))
+					continue;
+
+				ASWATArmour* Armour = static_cast<ASWATArmour*>(Obj);
+				for (int32 j = 0; j < Count; ++j)
+				{
+					if (Ptrs[j] == Armour)
+					{
+						Armour->TotalSlots = OrigSlots[j];
+						++Restored;
+						break;
+					}
+				}
+			}
+
+			return Restored;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeRestoreArmourSlotsRaw exception 0x%08X", GetExceptionCode());
+			return Restored;
+		}
+	}
+}
+
+void Cheats::UpdateCustomArmourSlots()
+{
+	if (Utils::bIsLoading.load())
+		return;
+
+	static bool s_WasEnabled = false;
+	static int s_LastSlots = 25;
+	static UWorld* s_LastWorld = nullptr;
+	static uint64_t s_LastEnqueueMs = 0;
+
+	const bool bEnabled = CVars.CustomArmourSlots;
+	const int Slots = (CVars.ArmourSlots < 1) ? 1 : ((CVars.ArmourSlots > 50) ? 50 : CVars.ArmourSlots);
+	const bool bToggled = (bEnabled != s_WasEnabled);
+	const bool bSlotsChanged = (Slots != s_LastSlots);
+	const bool bWorldChanged = (GVars.World != s_LastWorld);
+
+	if (!bEnabled && !bToggled)
+		return;
+
+	const uint64_t NowMs = GetTickCount64();
+	if (bEnabled && !bToggled && !bSlotsChanged && !bWorldChanged &&
+		s_LastEnqueueMs != 0 && (NowMs - s_LastEnqueueMs) < 1000)
+		return;
+
+	bool bExpected = false;
+	if (!g_ArmourSlotsPending.compare_exchange_strong(bExpected, true, std::memory_order_acq_rel))
+		return;
+
+	s_WasEnabled = bEnabled;
+	s_LastSlots = Slots;
+	s_LastWorld = GVars.World;
+	s_LastEnqueueMs = NowMs;
+
+	Cheats::EnqueueGameThreadAction([Slots]()
+	{
+		g_ArmourSlotsPending.store(false, std::memory_order_release);
+		if (Utils::bIsLoading.load())
+			return;
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != GVars.World)
+			return;
+
+		if (CVars.CustomArmourSlots)
+		{
+			ASWATArmour* PtrsBuf[128] = {};
+			int32 OrigBuf[128] = {};
+			int32 FoundCount = 0;
+			const int Modified = SafePatchAllArmourSlotsRaw(
+				Slots, PtrsBuf, OrigBuf, 128, &FoundCount);
+
+			if (FoundCount > 0)
+			{
+				std::lock_guard<std::mutex> Lock(g_ArmourSlotsBackupMutex);
+				for (int32 i = 0; i < FoundCount; ++i)
+					g_SavedArmourSlots.emplace(PtrsBuf[i], OrigBuf[i]);
+			}
+
+			if (Modified > 0)
+			{
+				DX12::Log("[ArmourSlots] applied slots=%d modified=%d total=%d",
+					Slots, Modified, FoundCount);
+			}
+		}
+		else
+		{
+			std::unordered_map<ASWATArmour*, int32> ToRestore;
+			{
+				std::lock_guard<std::mutex> Lock(g_ArmourSlotsBackupMutex);
+				ToRestore.swap(g_SavedArmourSlots);
+			}
+
+			if (!ToRestore.empty())
+			{
+				std::vector<ASWATArmour*> Ptrs;
+				std::vector<int32> OrigSlots;
+				Ptrs.reserve(ToRestore.size());
+				OrigSlots.reserve(ToRestore.size());
+				for (const auto& Pair : ToRestore)
+				{
+					Ptrs.push_back(Pair.first);
+					OrigSlots.push_back(Pair.second);
+				}
+
+				const int Restored = SafeRestoreArmourSlotsRaw(
+					Ptrs.data(), OrigSlots.data(), static_cast<int32>(Ptrs.size()));
+				DX12::Log("[ArmourSlots] restored=%d", Restored);
+			}
+		}
+	});
 }
