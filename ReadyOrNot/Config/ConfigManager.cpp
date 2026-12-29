@@ -88,6 +88,8 @@ namespace
 
 		SanitizeFloat(CVars.FOV, 1.0f, 180.0f, 120.0f);
 		SanitizeFloat(CVars.Speed, 0.1f, 100.0f, 1.0f);
+		SanitizeFloat(CVars.ThirdPersonDistance, 80.0f, 450.0f, 220.0f);
+		SanitizeFloat(CVars.SpinBotSpeed, 90.0f, 2160.0f, 720.0f);
 		if (CVars.ArmourSlots < 1) CVars.ArmourSlots = 1;
 		if (CVars.ArmourSlots > 50) CVars.ArmourSlots = 50;
 		if (CVars.KindGun && CVars.NonLethalBullets)
@@ -241,6 +243,13 @@ std::string SerializeSettings()
 	PUT_B("cvars", Debug, CVars.Debug);
 	PUT_B("cvars", SecretFeatures, CVars.SecretFeatures);
 	PUT_B("cvars", GodMode, CVars.GodMode);
+	PUT_B("cvars", AutoHeal, CVars.AutoHeal);
+	PUT_B("cvars", InstantTool, CVars.InstantTool);
+	PUT_B("cvars", InstantArrest, CVars.InstantArrest);
+	PUT_B("cvars", ThirdPerson, CVars.ThirdPerson);
+	PUT_F("cvars", ThirdPersonDistance, CVars.ThirdPersonDistance);
+	PUT_B("cvars", SpinBot, CVars.SpinBot);
+	PUT_F("cvars", SpinBotSpeed, CVars.SpinBotSpeed);
 	PUT_B("cvars", InfAmmo, CVars.InfAmmo);
 	PUT_B("cvars", Aimbot, CVars.Aimbot);
 	PUT_B("cvars", ESP, CVars.ESP);
@@ -468,6 +477,13 @@ void ConfigManager::LoadSettings()
 	GetBool("cvars.Debug", CVars.Debug);
 	GetBool("cvars.SecretFeatures", CVars.SecretFeatures);
 	GetBool("cvars.GodMode", CVars.GodMode);
+	GetBool("cvars.AutoHeal", CVars.AutoHeal);
+	GetBool("cvars.InstantTool", CVars.InstantTool);
+	GetBool("cvars.InstantArrest", CVars.InstantArrest);
+	GetBool("cvars.ThirdPerson", CVars.ThirdPerson);
+	GetFloat("cvars.ThirdPersonDistance", CVars.ThirdPersonDistance);
+	GetBool("cvars.SpinBot", CVars.SpinBot);
+	GetFloat("cvars.SpinBotSpeed", CVars.SpinBotSpeed);
 	GetBool("cvars.InfAmmo", CVars.InfAmmo);
 	GetBool("cvars.Aimbot", CVars.Aimbot);
 	GetBool("cvars.ESP", CVars.ESP);

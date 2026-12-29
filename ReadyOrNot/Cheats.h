@@ -116,6 +116,13 @@ struct CVarsstruct
 	bool Debug = false;
 	bool SecretFeatures = false;
 	bool GodMode = false;
+	bool AutoHeal = false;
+	bool InstantTool = false;
+	bool InstantArrest = false;
+	bool ThirdPerson = false;
+	float ThirdPersonDistance = 220.0f;
+	bool SpinBot = false;
+	float SpinBotSpeed = 720.0f;
 	bool InfAmmo = false;
 	bool Aimbot = false;
 	bool ESP = false;
@@ -178,6 +185,13 @@ struct TextVarsstruct
 struct Cheats
 {
 	static void ToggleGodMode();
+	static void HealAndRestorePlayer();
+	static void UpdateAutoHeal();
+	static void UpdateInstantTool();
+	static void UpdateInstantArrest();
+	static void UpdateThirdPerson();
+	static void UpdateSpinBot();
+	static void ApplySpinBotAnimPose(UAnimInstance* AnimInst);
 	static void ToggleInfAmmo();
 	static void Aimbot();
 	static void AddAutoFire();

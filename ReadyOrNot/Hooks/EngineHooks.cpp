@@ -287,6 +287,11 @@ namespace
 		if (CVars.TriggerBot) Cheats::TriggerBot();
 		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
 		Cheats::ToggleInfAmmo();
+		Cheats::UpdateAutoHeal();
+		if (CVars.InstantTool) Cheats::UpdateInstantTool();
+		if (CVars.InstantArrest) Cheats::UpdateInstantArrest();
+		Cheats::UpdateThirdPerson();
+		Cheats::UpdateSpinBot();
 		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
 		Cheats::UpdateNonLethalBullets();
 		Cheats::UpdateCustomPlayerName();
@@ -499,6 +504,11 @@ static void Cleanup(HMODULE hModule)
 	CVars.Reticle = false;
 	CVars.SpeedEnabled = false;
 	CVars.GodMode = false;
+	CVars.AutoHeal = false;
+	CVars.InstantTool = false;
+	CVars.InstantArrest = false;
+	CVars.ThirdPerson = false;
+	CVars.SpinBot = false;
 	CVars.InfAmmo = false;
 	CVars.ForceOfficialScore = false;
 	CVars.LobbyWeapons = false;

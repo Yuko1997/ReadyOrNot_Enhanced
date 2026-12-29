@@ -233,6 +233,30 @@ void GUI::RenderMenu()
 				Cheats::ToggleGodMode();
 			HostOnlyTooltip();
 
+			ImGui::Checkbox(Localization::T("AUTO_HEAL"), &CVars.AutoHeal);
+			AddDefaultTooltip(Localization::T("AUTO_HEAL_TOOLTIP"));
+
+			if (ImGui::Button(Localization::T("HEAL_AND_RESTORE")))
+				Cheats::EnqueueGameThreadAction([]() { Cheats::HealAndRestorePlayer(); });
+			AddDefaultTooltip(Localization::T("HEAL_AND_RESTORE_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("INSTANT_TOOL"), &CVars.InstantTool);
+			AddDefaultTooltip(Localization::T("INSTANT_TOOL_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("INSTANT_ARREST"), &CVars.InstantArrest);
+			AddDefaultTooltip(Localization::T("INSTANT_ARREST_TOOLTIP"));
+
+			ImGui::Separator();
+			ImGui::Checkbox(Localization::T("THIRD_PERSON"), &CVars.ThirdPerson);
+			AddDefaultTooltip(Localization::T("THIRD_PERSON_TOOLTIP"));
+			if (CVars.ThirdPerson)
+				ImGui::SliderFloat(Localization::T("THIRD_PERSON_DISTANCE"), &CVars.ThirdPersonDistance, 80.0f, 450.0f, "%.0f");
+
+			ImGui::Checkbox(Localization::T("SPINBOT"), &CVars.SpinBot);
+			AddDefaultTooltip(Localization::T("SPINBOT_TOOLTIP"));
+			if (CVars.SpinBot)
+				ImGui::SliderFloat(Localization::T("SPINBOT_SPEED"), &CVars.SpinBotSpeed, 90.0f, 2160.0f, "%.0f deg/s");
+
 			ImGui::Checkbox(Localization::T("AIMBOT"), &CVars.Aimbot);
 
 			ImGui::Checkbox(Localization::T("SILENT_AIM"), &CVars.SilentAim);
@@ -306,7 +330,7 @@ void GUI::RenderMenu()
 			ImGui::Checkbox(Localization::T("SHOOT_FROM_RETICLE"), &CVars.ShootFromReticle);
 
 			if (ImGui::Button(Localization::T("ADD_MAGAZINE")))
-				Cheats::AddMag();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::AddMag(); });
 
 			if (ImGui::Button(Localization::T("REFILL_LOADOUT")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::RefillLoadout(); });
@@ -339,7 +363,6 @@ void GUI::RenderMenu()
 
 			if (ImGui::Button(Localization::T("ARREST_ALL_SUSPECTS")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::ArrestAll(ETeam::TEAM_SUSPECT); });
-			HostOnlyTooltip();
 
 			if (ImGui::Button(Localization::T("KILL_ALL_CIVILIANS")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::KillAll(ETeam::TEAM_CIVILIAN); });
@@ -353,7 +376,6 @@ void GUI::RenderMenu()
 
 			if (ImGui::Button(Localization::T("ARREST_ALL_CIVILIANS")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::ArrestAll(ETeam::TEAM_CIVILIAN); });
-			HostOnlyTooltip();
 
 			if (ImGui::Button(Localization::T("COLLECT_ALL_EVIDENCE")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::GetAllEvidence(); });

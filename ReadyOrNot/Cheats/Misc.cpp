@@ -18,6 +18,36 @@ namespace
 	std::atomic<bool> g_FullScoreOnKillPending{ false };
 	std::atomic<bool> g_InfAmmoPending{ false };
 	uint64_t g_LastClientAddMagMs = 0;
+	uint64_t g_LastAutoHealMs = 0;
+	UCharacterHealthComponent* g_AutoHealSavedComp = nullptr;
+	bool g_AutoHealUnlimitedApplied = false;
+	uint64_t g_LastInstantToolPollMs = 0;
+	uint64_t g_LastInstantToolCompleteMs = 0;
+	void* g_LastInstantToolPtr = nullptr;
+	void* g_LastInstantToolTarget = nullptr;
+	uint64_t g_LastInstantArrestPollMs = 0;
+	uint64_t g_LastInstantArrestCompleteMs = 0;
+	void* g_LastInstantArrestPtr = nullptr;
+	void* g_LastInstantArrestTarget = nullptr;
+
+	APlayerCharacter* g_ThirdPersonSavedChar = nullptr;
+	bool g_ThirdPersonActive = false;
+	bool g_SavedFreeCamParams = false;
+	float g_SavedFreeCamDistance = 256.0f;
+	FVector g_SavedFreeCamOffset{ 0.0f, 0.0f, 0.0f };
+
+	APlayerCharacter* g_SpinBotSavedChar = nullptr;
+	bool g_SpinBotFlagsSaved = false;
+	bool g_SpinBotMeshRotSaved = false;
+	FRotator g_SavedMeshRelRot{ 0.0f, -90.0f, 0.0f };
+	uint8 g_SavedUseControllerYaw = 1;
+	uint8 g_SavedOrientToMovement = 0;
+	uint8 g_SavedUseControllerDesiredRot = 0;
+	float g_SpinYaw = 0.0f;
+	float g_SpinPhase = 0.0f;
+	uint64_t g_LastSpinFrameMs = 0;
+	uint64_t g_LastSpinRpcMs = 0;
+	void* g_SpinBotLoggedAnimInst = nullptr;
 	std::mutex g_FullScoreOnKillMutex;
 	std::unordered_map<UScoringComponent*, uint64_t> g_SavedSuspectScoreMasks;
 	std::mutex g_CustomNameStateMutex;
@@ -809,6 +839,26 @@ void Cheats::ClearPendingWorldQueues()
 		g_FullScoreOnKillPending.store(false, std::memory_order_release);
 		g_InfAmmoPending.store(false, std::memory_order_release);
 		g_LastClientAddMagMs = 0;
+		g_LastAutoHealMs = 0;
+		g_AutoHealSavedComp = nullptr;
+		g_AutoHealUnlimitedApplied = false;
+		g_LastInstantToolPollMs = 0;
+		g_LastInstantToolCompleteMs = 0;
+		g_LastInstantToolPtr = nullptr;
+		g_LastInstantToolTarget = nullptr;
+		g_LastInstantArrestPollMs = 0;
+		g_LastInstantArrestCompleteMs = 0;
+		g_LastInstantArrestPtr = nullptr;
+		g_LastInstantArrestTarget = nullptr;
+		g_ThirdPersonSavedChar = nullptr;
+		g_ThirdPersonActive = false;
+		g_SavedFreeCamParams = false;
+		g_SpinBotSavedChar = nullptr;
+		g_SpinBotFlagsSaved = false;
+		g_SpinBotMeshRotSaved = false;
+		g_LastSpinFrameMs = 0;
+		g_LastSpinRpcMs = 0;
+		g_SpinBotLoggedAnimInst = nullptr;
 		g_HasSilentAimClientSeed.store(false, std::memory_order_release);
 		g_LastServerLowReadyMs = 0;
 	}
@@ -975,6 +1025,88 @@ namespace
 			return false;
 		}
 	}
+
+	bool SafeSyncUnlimitedResourceRaw(UResourceComponent* Comp, bool bEnable, bool* OutChanged)
+	{
+		if (OutChanged) *OutChanged = false;
+		if (!Comp || IsBadReadPtr(Comp, sizeof(void*)) || !Comp->VTable)
+			return false;
+
+		__try
+		{
+			if (!UKismetSystemLibrary::IsValid(Comp))
+				return false;
+
+			const bool bCurUnlimited = (Comp->bUnlimited != 0);
+			bool bChanged = false;
+
+			if (bCurUnlimited != bEnable)
+			{
+				Comp->Server_SetUnlimitedResource(bEnable);
+				bChanged = true;
+			}
+			if (bEnable && !Comp->IsFullResource())
+			{
+				Comp->Server_SetCurrentResourceToMax();
+				bChanged = true;
+			}
+
+			if (OutChanged) *OutChanged = bChanged;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeSyncUnlimitedResourceRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+
+	bool SafeSyncInventoryResourcesRaw(AReadyOrNotCharacter* LocalChar, bool bEnable, int32* OutUpdatedCount)
+	{
+		if (OutUpdatedCount) *OutUpdatedCount = 0;
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+
+		__try
+		{
+			UInventoryComponent* Inv = LocalChar->InventoryComp;
+			if (!Inv || IsBadReadPtr(Inv, sizeof(void*)) || !Inv->VTable || !UKismetSystemLibrary::IsValid(Inv))
+				return false;
+
+			const int32 Count = Inv->InventoryItems.Num();
+			if (Count <= 0 || Count > 64)
+				return true;
+
+			int32 Updated = 0;
+			for (int32 i = 0; i < Count; ++i)
+			{
+				ABaseItem* Item = Inv->InventoryItems[i];
+				if (!Item || IsBadReadPtr(Item, sizeof(void*)) || !Item->VTable || !UKismetSystemLibrary::IsValid(Item))
+					continue;
+
+				UResourceComponent* ResComp = nullptr;
+				if (Item->IsA(AChemlight::StaticClass()))
+					ResComp = static_cast<AChemlight*>(Item)->Ammo;
+				else if (Item->IsA(APepperspray::StaticClass()))
+					ResComp = static_cast<APepperspray*>(Item)->AmmoComponent;
+
+				if (ResComp)
+				{
+					bool bChanged = false;
+					if (SafeSyncUnlimitedResourceRaw(ResComp, bEnable, &bChanged) && bChanged)
+						++Updated;
+				}
+			}
+
+			if (OutUpdatedCount) *OutUpdatedCount = Updated;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeSyncInventoryResourcesRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
 }
 
 void Cheats::ToggleInfAmmo()
@@ -1011,6 +1143,13 @@ void Cheats::ToggleInfAmmo()
 		if (!LiveWorld || LiveWorld != GVars.World || !GVars.PlayerController ||
 			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
 			return;
+
+		int32 UpdatedResources = 0;
+		if (SafeSyncInventoryResourcesRaw(GVars.ReadyOrNotChar, CVars.InfAmmo, &UpdatedResources) && UpdatedResources > 0)
+		{
+			DX12::Log("[InfAmmo] Synced UResourceComponent items=%d enabled=%d",
+				UpdatedResources, (int)CVars.InfAmmo);
+		}
 
 		ABaseMagazineWeapon* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
 		if (!Gun || !Utils::IsValidActor(Gun))
@@ -1050,6 +1189,893 @@ void Cheats::ToggleInfAmmo()
 				(unsigned)AddedAmmo, (unsigned)AddedType, BeforeCount, NonEmptySpares);
 		}
 	});
+}
+
+namespace
+{
+	bool SafeHealAndRestorePlayerRaw(AReadyOrNotCharacter* LocalChar, uint8* OutPrevStatus)
+	{
+		if (OutPrevStatus) *OutPrevStatus = 0;
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+
+		__try
+		{
+			UCharacterHealthComponent* Health = LocalChar->CharacterHealth;
+			if (!Health || IsBadReadPtr(Health, sizeof(void*)) || !Health->VTable || !UKismetSystemLibrary::IsValid(Health))
+				return false;
+
+			if (OutPrevStatus) *OutPrevStatus = static_cast<uint8>(Health->HealthStatus);
+
+			Health->Server_SetCurrentResourceToMax();
+			Health->Server_ResetAllLimbHealth();
+			Health->Server_ResetAllLimbTickets();
+			Health->Server_SetHealthStatus(EPlayerHealthStatus::HS_Healthy);
+			Health->Server_SetRemainingRevives(99);
+			Health->Server_ResetReviveHealth();
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeHealAndRestorePlayerRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+
+	bool SafeAutoHealTickRaw(AReadyOrNotCharacter* LocalChar, bool bEnabled, bool bHasAuthority,
+		int32* OutRpcCount, uint8* OutStatus, float* OutHp, float* OutMaxHp, int32* OutUnlim)
+	{
+		if (OutRpcCount) *OutRpcCount = 0;
+		if (OutStatus) *OutStatus = 0;
+		if (OutHp) *OutHp = 0.0f;
+		if (OutMaxHp) *OutMaxHp = 0.0f;
+		if (OutUnlim) *OutUnlim = 0;
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+
+		__try
+		{
+			UCharacterHealthComponent* Health = LocalChar->CharacterHealth;
+			if (!Health || IsBadReadPtr(Health, sizeof(void*)) || !Health->VTable || !UKismetSystemLibrary::IsValid(Health))
+				return false;
+
+			if (Health != g_AutoHealSavedComp)
+			{
+				g_AutoHealSavedComp = Health;
+				g_AutoHealUnlimitedApplied = false;
+			}
+
+			int32 Rpcs = 0;
+			const EPlayerHealthStatus CurStatus = Health->HealthStatus;
+			if (OutStatus) *OutStatus = static_cast<uint8>(CurStatus);
+			if (OutHp) *OutHp = Health->Resource;
+			if (OutMaxHp) *OutMaxHp = Health->MaxResource;
+			if (OutUnlim) *OutUnlim = (Health->bUnlimited != 0) ? 1 : 0;
+
+			if (bEnabled)
+			{
+				// Only Host may call Server_SetUnlimitedResource; never send Server_SetMaxResource/Server_SetMaxLimbHealth
+				// with out-of-range values as a Client or UE5 NetValidate immediately kicks the player.
+				if (bHasAuthority && (!g_AutoHealUnlimitedApplied || Health->bUnlimited == 0))
+				{
+					Health->Server_SetUnlimitedResource(true);
+					g_AutoHealUnlimitedApplied = true;
+					++Rpcs;
+				}
+
+				if (!Health->IsFullResource())
+				{
+					Health->Server_SetCurrentResourceToMax();
+					++Rpcs;
+				}
+
+				ELimbType DummyLimb = ELimbType::LT_None;
+				if (Health->IsAnyLimbBelowFullHealth(&DummyLimb) || Health->IsAnyLimbBroken(&DummyLimb))
+				{
+					Health->Server_ResetAllLimbHealth();
+					Health->Server_ResetAllLimbTickets();
+					Rpcs += 2;
+				}
+
+				if (CurStatus != EPlayerHealthStatus::HS_Healthy &&
+					CurStatus != EPlayerHealthStatus::HS_Dead &&
+					CurStatus != EPlayerHealthStatus::HS_NotAvailable)
+				{
+					Health->Server_SetHealthStatus(EPlayerHealthStatus::HS_Healthy);
+					++Rpcs;
+				}
+
+				if (Health->MaxRevives > 0 && Health->RemainingRevives < Health->MaxRevives)
+				{
+					Health->Server_ResetRevives();
+					Health->Server_ResetReviveHealth();
+					Rpcs += 2;
+				}
+			}
+			else if (g_AutoHealUnlimitedApplied)
+			{
+				if (bHasAuthority)
+				{
+					Health->Server_SetUnlimitedResource(false);
+					++Rpcs;
+				}
+				g_AutoHealUnlimitedApplied = false;
+			}
+
+			if (OutRpcCount) *OutRpcCount = Rpcs;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeAutoHealTickRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+}
+
+void Cheats::HealAndRestorePlayer()
+{
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load())
+		return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
+
+	uint8 PrevStatus = 0;
+	const bool bOk = SafeHealAndRestorePlayerRaw(GVars.ReadyOrNotChar, &PrevStatus);
+	const bool bAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+	DX12::Log("[Health] HealAndRestorePlayer ok=%d auth=%d prevStatus=%u", (int)bOk, (int)bAuth, (unsigned)PrevStatus);
+}
+
+void Cheats::UpdateAutoHeal()
+{
+	if ((!CVars.AutoHeal && !g_AutoHealUnlimitedApplied) || Utils::bIsLoading.load())
+		return;
+
+	const uint64_t NowMs = GetTickCount64();
+	if (CVars.AutoHeal && g_LastAutoHealMs != 0 && (NowMs - g_LastAutoHealMs) < 30)
+		return;
+	g_LastAutoHealMs = NowMs;
+
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World)
+		return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
+
+	const bool bAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+	int32 RpcCount = 0;
+	uint8 Status = 0;
+	float Hp = 0.0f;
+	float MaxHp = 0.0f;
+	int32 Unlim = 0;
+	if (SafeAutoHealTickRaw(GVars.ReadyOrNotChar, CVars.AutoHeal, bAuth, &RpcCount, &Status, &Hp, &MaxHp, &Unlim) && RpcCount > 0)
+	{
+		DX12::Log("[AutoHeal] rpcs=%d auth=%d hp=%.1f/%.1f unlim=%d status=%u",
+			RpcCount, (int)bAuth, Hp, MaxHp, Unlim, (unsigned)Status);
+	}
+}
+
+namespace
+{
+	bool SafeInstantToolTickRaw(AReadyOrNotCharacter* LocalChar, uint64_t NowMs, bool* OutCompleted, void** OutToolPtr, void** OutTargetPtr)
+	{
+		if (OutCompleted) *OutCompleted = false;
+		if (OutToolPtr) *OutToolPtr = nullptr;
+		if (OutTargetPtr) *OutTargetPtr = nullptr;
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+
+		__try
+		{
+			UInventoryComponent* Inv = LocalChar->InventoryComp;
+			if (!Inv || IsBadReadPtr(Inv, sizeof(void*)) || !Inv->VTable || !UKismetSystemLibrary::IsValid(Inv))
+				return false;
+
+			ATool* ActiveTool = nullptr;
+			ABaseItem* Equipped = Inv->GetEquippedItem();
+			if (Equipped && !IsBadReadPtr(Equipped, sizeof(void*)) && Equipped->VTable &&
+				UKismetSystemLibrary::IsValid(Equipped) && Equipped->IsA(ATool::StaticClass()))
+			{
+				ATool* Tool = static_cast<ATool*>(Equipped);
+				if (Tool->bOperating != 0)
+					ActiveTool = Tool;
+			}
+
+			if (!ActiveTool)
+			{
+				const int32 Count = Inv->InventoryItems.Num();
+				if (Count > 0 && Count <= 64)
+				{
+					for (int32 i = 0; i < Count; ++i)
+					{
+						ABaseItem* Item = Inv->InventoryItems[i];
+						if (!Item || IsBadReadPtr(Item, sizeof(void*)) || !Item->VTable || !UKismetSystemLibrary::IsValid(Item))
+							continue;
+						if (!Item->IsA(ATool::StaticClass()))
+							continue;
+
+						ATool* Tool = static_cast<ATool*>(Item);
+						if (Tool->bOperating != 0)
+						{
+							ActiveTool = Tool;
+							break;
+						}
+					}
+				}
+			}
+
+			if (!ActiveTool)
+				return true;
+
+			AActor* Target = ActiveTool->TargetActor;
+			if (!Target || IsBadReadPtr(Target, sizeof(void*)) || !Target->VTable || !UKismetSystemLibrary::IsValid(Target))
+				return true;
+
+			if (g_LastInstantToolPtr == ActiveTool &&
+				g_LastInstantToolTarget == Target &&
+				g_LastInstantToolCompleteMs != 0 &&
+				(NowMs - g_LastInstantToolCompleteMs) < 400)
+			{
+				return true;
+			}
+
+			ActiveTool->CurrentOperatingTime = ActiveTool->MaxOperatingTime;
+			ActiveTool->Server_ToolComplete();
+
+			g_LastInstantToolPtr = ActiveTool;
+			g_LastInstantToolTarget = Target;
+			g_LastInstantToolCompleteMs = NowMs;
+
+			if (OutCompleted) *OutCompleted = true;
+			if (OutToolPtr) *OutToolPtr = ActiveTool;
+			if (OutTargetPtr) *OutTargetPtr = Target;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeInstantToolTickRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+
+	bool SafeUnlockDoorsRaw(AReadyOrNotGameState* GameState, AReadyOrNotCharacter* LocalChar, bool bHasAuthority, int32* OutUnlocked, bool* OutUsedTool)
+	{
+		if (OutUnlocked) *OutUnlocked = 0;
+		if (OutUsedTool) *OutUsedTool = false;
+		if (!GameState || IsBadReadPtr(GameState, sizeof(void*)) || !GameState->VTable)
+			return false;
+
+		__try
+		{
+			ATool* Tool = nullptr;
+			if (!bHasAuthority && LocalChar && !IsBadReadPtr(LocalChar, sizeof(void*)) && LocalChar->VTable)
+			{
+				UInventoryComponent* Inv = LocalChar->InventoryComp;
+				if (Inv && !IsBadReadPtr(Inv, sizeof(void*)) && Inv->VTable && UKismetSystemLibrary::IsValid(Inv))
+				{
+					const int32 InvCount = Inv->InventoryItems.Num();
+					if (InvCount > 0 && InvCount <= 64)
+					{
+						for (int32 i = 0; i < InvCount; ++i)
+						{
+							ABaseItem* Item = Inv->InventoryItems[i];
+							if (!Item || IsBadReadPtr(Item, sizeof(void*)) || !Item->VTable || !UKismetSystemLibrary::IsValid(Item))
+								continue;
+
+							if (Item->IsA(AMultitool::StaticClass()) || Item->IsA(ALockpickGun::StaticClass()))
+							{
+								Tool = static_cast<ATool*>(Item);
+								break;
+							}
+							if (!Tool && Item->IsA(ATool::StaticClass()))
+							{
+								Tool = static_cast<ATool*>(Item);
+							}
+						}
+					}
+				}
+			}
+
+			const int32 DoorCount = GameState->AllDoors.Num();
+			if (DoorCount <= 0 || DoorCount > 512)
+				return true;
+
+			int32 Unlocked = 0;
+			int32 ToolRpcCount = 0;
+			for (int32 i = 0; i < DoorCount; ++i)
+			{
+				ADoor* Door = GameState->AllDoors[i];
+				if (!Door || IsBadReadPtr(Door, sizeof(void*)) || !Door->VTable || !UKismetSystemLibrary::IsValid(Door))
+					continue;
+				if (!Door->bLocked)
+					continue;
+
+				Door->bLocked = false;
+				if (!bHasAuthority && Tool && ToolRpcCount < 32)
+				{
+					Tool->Server_StartUsingTool(Door);
+					Tool->Server_ToolComplete();
+					++ToolRpcCount;
+					if (OutUsedTool) *OutUsedTool = true;
+				}
+				++Unlocked;
+			}
+
+			if (OutUnlocked) *OutUnlocked = Unlocked;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeUnlockDoorsRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+}
+
+void Cheats::UpdateInstantTool()
+{
+	if (!CVars.InstantTool || Utils::bIsLoading.load())
+		return;
+
+	const uint64_t NowMs = GetTickCount64();
+	if (g_LastInstantToolPollMs != 0 && (NowMs - g_LastInstantToolPollMs) < 50)
+		return;
+	g_LastInstantToolPollMs = NowMs;
+
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World)
+		return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
+
+	bool bCompleted = false;
+	void* ToolPtr = nullptr;
+	void* TargetPtr = nullptr;
+	if (SafeInstantToolTickRaw(GVars.ReadyOrNotChar, NowMs, &bCompleted, &ToolPtr, &TargetPtr) && bCompleted)
+	{
+		const bool bAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+		DX12::Log("[InstantTool] Server_ToolComplete tool=%p target=%p auth=%d", ToolPtr, TargetPtr, (int)bAuth);
+	}
+}
+
+namespace
+{
+	AZipcuffs* SafeFindLocalZipcuffsRaw(AReadyOrNotCharacter* LocalChar)
+	{
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return nullptr;
+
+		__try
+		{
+			UInventoryComponent* Inv = LocalChar->InventoryComp;
+			if (!Inv || IsBadReadPtr(Inv, sizeof(void*)) || !Inv->VTable || !UKismetSystemLibrary::IsValid(Inv))
+				return nullptr;
+
+			ABaseItem* Equipped = Inv->GetEquippedItem();
+			if (Equipped && !IsBadReadPtr(Equipped, sizeof(void*)) && Equipped->VTable &&
+				UKismetSystemLibrary::IsValid(Equipped) && Equipped->IsA(AZipcuffs::StaticClass()))
+			{
+				return static_cast<AZipcuffs*>(Equipped);
+			}
+
+			const int32 Count = Inv->InventoryItems.Num();
+			if (Count > 0 && Count <= 64)
+			{
+				for (int32 i = 0; i < Count; ++i)
+				{
+					ABaseItem* Item = Inv->InventoryItems[i];
+					if (!Item || IsBadReadPtr(Item, sizeof(void*)) || !Item->VTable || !UKismetSystemLibrary::IsValid(Item))
+						continue;
+					if (Item->IsA(AZipcuffs::StaticClass()))
+						return static_cast<AZipcuffs*>(Item);
+				}
+			}
+
+			return nullptr;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return nullptr;
+		}
+	}
+
+	bool SafeClientArrestCharacterRaw(AReadyOrNotCharacter* LocalChar, AReadyOrNotCharacter* TargetChar, void** OutCuffsPtr)
+	{
+		if (OutCuffsPtr) *OutCuffsPtr = nullptr;
+		if (!LocalChar || !TargetChar ||
+			IsBadReadPtr(LocalChar, sizeof(void*)) || IsBadReadPtr(TargetChar, sizeof(void*)) ||
+			!LocalChar->VTable || !TargetChar->VTable)
+			return false;
+
+		AZipcuffs* Cuffs = SafeFindLocalZipcuffsRaw(LocalChar);
+		if (!Cuffs)
+			return false;
+
+		if (OutCuffsPtr) *OutCuffsPtr = Cuffs;
+
+		__try
+		{
+			Cuffs->Server_ArrestStart(TargetChar);
+			Cuffs->Server_ArrestComplete();
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ClientArrestCharacter exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetChar);
+			return false;
+		}
+
+		__try
+		{
+			if (!TargetChar->HasBeenReported())
+				LocalChar->Server_ReportToTOC(TargetChar, false, false);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] ClientArrestCharacter ReportToTOC exception 0x%08X (target=%p)", GetExceptionCode(), (void*)TargetChar);
+		}
+
+		return true;
+	}
+
+	bool SafeInstantArrestTickRaw(AReadyOrNotCharacter* LocalChar, uint64_t NowMs, bool* OutCompleted, void** OutCuffsPtr, void** OutTargetPtr)
+	{
+		if (OutCompleted) *OutCompleted = false;
+		if (OutCuffsPtr) *OutCuffsPtr = nullptr;
+		if (OutTargetPtr) *OutTargetPtr = nullptr;
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+
+		AZipcuffs* Cuffs = SafeFindLocalZipcuffsRaw(LocalChar);
+		if (!Cuffs)
+			return true;
+
+		__try
+		{
+			if (!Cuffs->bArresting)
+				return true;
+
+			AReadyOrNotCharacter* Target = Cuffs->TargetedCharacter ? Cuffs->TargetedCharacter : LocalChar->CurrentlyArresting;
+			if (g_LastInstantArrestPtr == Cuffs &&
+				g_LastInstantArrestTarget == Target &&
+				g_LastInstantArrestCompleteMs != 0 &&
+				(NowMs - g_LastInstantArrestCompleteMs) < 400)
+			{
+				return true;
+			}
+
+			Cuffs->Server_ArrestComplete();
+
+			g_LastInstantArrestPtr = Cuffs;
+			g_LastInstantArrestTarget = Target;
+			g_LastInstantArrestCompleteMs = NowMs;
+
+			if (OutCompleted) *OutCompleted = true;
+			if (OutCuffsPtr) *OutCuffsPtr = Cuffs;
+			if (OutTargetPtr) *OutTargetPtr = Target;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeInstantArrestTickRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+}
+
+void Cheats::UpdateInstantArrest()
+{
+	if (!CVars.InstantArrest || Utils::bIsLoading.load())
+		return;
+
+	const uint64_t NowMs = GetTickCount64();
+	if (g_LastInstantArrestPollMs != 0 && (NowMs - g_LastInstantArrestPollMs) < 50)
+		return;
+	g_LastInstantArrestPollMs = NowMs;
+
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World)
+		return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
+
+	bool bCompleted = false;
+	void* CuffsPtr = nullptr;
+	void* TargetPtr = nullptr;
+	if (SafeInstantArrestTickRaw(GVars.ReadyOrNotChar, NowMs, &bCompleted, &CuffsPtr, &TargetPtr) && bCompleted)
+	{
+		const bool bAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+		DX12::Log("[InstantArrest] Server_ArrestComplete cuffs=%p target=%p auth=%d", CuffsPtr, TargetPtr, (int)bAuth);
+	}
+}
+
+namespace
+{
+	inline bool IsValidCompRaw(UObject* Obj)
+	{
+		return Obj && !IsBadReadPtr(Obj, sizeof(void*)) && Obj->VTable && UKismetSystemLibrary::IsValid(Obj);
+	}
+
+	inline void SetMeshOwnerNoSeeRaw(UPrimitiveComponent* Comp, bool bOwnerNoSee)
+	{
+		if (IsValidCompRaw(Comp))
+			Comp->SetOwnerNoSee(bOwnerNoSee);
+	}
+
+	void ApplyThirdPersonMeshVisRaw(APlayerCharacter* PC, bool bThirdPerson)
+	{
+		SetMeshOwnerNoSeeRaw(PC->Mesh, !bThirdPerson);
+		SetMeshOwnerNoSeeRaw(PC->FaceMesh, !bThirdPerson);
+		SetMeshOwnerNoSeeRaw(PC->CustomizationFaceMesh, !bThirdPerson);
+		SetMeshOwnerNoSeeRaw(PC->Mesh1P, bThirdPerson);
+		SetMeshOwnerNoSeeRaw(PC->MeshBody1P, bThirdPerson);
+
+		const int32 FpCount = PC->CustomizationFirstPersonMeshes.Num();
+		if (FpCount > 0 && FpCount <= 32)
+		{
+			for (int32 i = 0; i < FpCount; ++i)
+				SetMeshOwnerNoSeeRaw(PC->CustomizationFirstPersonMeshes[i], bThirdPerson);
+		}
+
+		const int32 FpBodyCount = PC->CustomizationFirstPersonBodyMeshes.Num();
+		if (FpBodyCount > 0 && FpBodyCount <= 32)
+		{
+			for (int32 i = 0; i < FpBodyCount; ++i)
+				SetMeshOwnerNoSeeRaw(PC->CustomizationFirstPersonBodyMeshes[i], bThirdPerson);
+		}
+
+		const int32 CustomTpCount = PC->CustomizationSkeletalMeshes.Num();
+		if (CustomTpCount > 0 && CustomTpCount <= 64)
+		{
+			for (int32 i = 0; i < CustomTpCount; ++i)
+				SetMeshOwnerNoSeeRaw(PC->CustomizationSkeletalMeshes[i], !bThirdPerson);
+		}
+
+		const int32 TpCount = PC->MeshComps.Num();
+		if (TpCount > 0 && TpCount <= 64)
+		{
+			for (int32 i = 0; i < TpCount; ++i)
+				SetMeshOwnerNoSeeRaw(PC->MeshComps[i], !bThirdPerson);
+		}
+	}
+
+	bool SafeUpdateThirdPersonRaw(AReadyOrNotCharacter* LocalChar, APlayerController* Controller, bool bWantThirdPerson, float Distance, FName FreeCamName, FName DefaultCamName)
+	{
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+		if (!Controller || IsBadReadPtr(Controller, sizeof(void*)) || !Controller->VTable)
+			return false;
+
+		__try
+		{
+			if (!LocalChar->IsA(APlayerCharacter::StaticClass()))
+				return false;
+
+			APlayerCharacter* PC = static_cast<APlayerCharacter*>(LocalChar);
+			APlayerCameraManager* CamMgr = Controller->PlayerCameraManager;
+			if (!IsValidCompRaw(CamMgr))
+				return false;
+
+			if (PC != g_ThirdPersonSavedChar)
+			{
+				g_ThirdPersonSavedChar = PC;
+				g_ThirdPersonActive = false;
+				g_SavedFreeCamParams = false;
+			}
+
+			if (bWantThirdPerson)
+			{
+				if (!g_ThirdPersonActive)
+				{
+					g_SavedFreeCamDistance = CamMgr->FreeCamDistance;
+					g_SavedFreeCamOffset = CamMgr->FreeCamOffset;
+					g_SavedFreeCamParams = true;
+
+					Controller->ClientSetCameraMode(FreeCamName);
+					PC->bIsThirdPerson = true;
+					ApplyThirdPersonMeshVisRaw(PC, true);
+					g_ThirdPersonActive = true;
+
+					DX12::Log("[ThirdPerson] FreeCam enabled camMgr=%p dist=%.1f mesh=%p",
+						(void*)CamMgr, Distance, (void*)PC->Mesh);
+				}
+
+				CamMgr->FreeCamDistance = Distance;
+				CamMgr->FreeCamOffset = FVector{ 0.0f, 0.0f, 55.0f };
+				ApplyThirdPersonMeshVisRaw(PC, true);
+			}
+			else if (g_ThirdPersonActive)
+			{
+				Controller->ClientSetCameraMode(DefaultCamName);
+				if (g_SavedFreeCamParams)
+				{
+					CamMgr->FreeCamDistance = g_SavedFreeCamDistance;
+					CamMgr->FreeCamOffset = g_SavedFreeCamOffset;
+					g_SavedFreeCamParams = false;
+				}
+				PC->bIsThirdPerson = false;
+				ApplyThirdPersonMeshVisRaw(PC, false);
+				g_ThirdPersonActive = false;
+
+				DX12::Log("[ThirdPerson] FreeCam disabled");
+			}
+
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeUpdateThirdPersonRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+
+	void SafeApplySpinBotAnimPoseRaw(UAnimInstance* AnimInst, float LeanY)
+	{
+		if (!IsValidCompRaw(AnimInst))
+			return;
+
+		__try
+		{
+			if (AnimInst->IsA(URoNAnimInstance_PlayerTP_V3::StaticClass()))
+			{
+				auto* TP = static_cast<URoNAnimInstance_PlayerTP_V3*>(AnimInst);
+				TP->AimOffsetAlpha = 1.0f;
+				TP->AimOffsets.X = 0.0;
+				TP->AimOffsets.Y = -89.0;
+				TP->LeanAngleY = LeanY;
+				TP->LeanAngleZ = -12.0f;
+			}
+			else if (AnimInst->IsA(URoNAnimInstance_PlayerTP_V2::StaticClass()))
+			{
+				auto* TP = static_cast<URoNAnimInstance_PlayerTP_V2*>(AnimInst);
+				TP->AimOffsetAlpha = 1.0f;
+				TP->AimOffsets.X = 0.0;
+				TP->AimOffsets.Y = -89.0;
+				TP->LeanAngleY = LeanY;
+				TP->LeanAngleZ = -12.0f;
+			}
+			else if (AnimInst->IsA(URoNAnimInstance_PlayerTP::StaticClass()))
+			{
+				auto* TP = static_cast<URoNAnimInstance_PlayerTP*>(AnimInst);
+				TP->AimOffsetAlpha = 1.0f;
+				TP->AimOffsets.X = 0.0;
+				TP->AimOffsets.Y = -89.0;
+				TP->LeanAngleY = LeanY;
+				TP->LeanAngleZ = -12.0f;
+			}
+			else if (AnimInst->IsA(URoNAnimInstance_HumanBase_V2::StaticClass()))
+			{
+				auto* HB = static_cast<URoNAnimInstance_HumanBase_V2*>(AnimInst);
+				HB->bEnableAimOffset = true;
+				HB->AimOffsetAlpha = 1.0f;
+				HB->FinalAimOffsetAlpha = 1.0f;
+				HB->AimOffsetInterpolated.X = 0.0;
+				HB->AimOffsetInterpolated.Y = -89.0;
+				HB->AO_2DVector.X = 0.0;
+				HB->AO_2DVector.Y = -89.0;
+			}
+			else if (AnimInst->IsA(URoNAnimInstance_HumanBase::StaticClass()))
+			{
+				auto* HB = static_cast<URoNAnimInstance_HumanBase*>(AnimInst);
+				HB->bEnableAimOffset = true;
+				HB->AimOffsetAlpha = 1.0f;
+				HB->FinalAimOffsetAlpha = 1.0f;
+				HB->AimOffsetInterpolated.X = 0.0;
+				HB->AimOffsetInterpolated.Y = -89.0;
+				HB->AO_2DVector.X = 0.0;
+				HB->AO_2DVector.Y = -89.0;
+			}
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	bool SafeUpdateSpinBotRaw(AReadyOrNotCharacter* LocalChar, APlayerController* Controller, bool bEnabled, float Speed, uint64_t NowMs)
+	{
+		if (!LocalChar || IsBadReadPtr(LocalChar, sizeof(void*)) || !LocalChar->VTable)
+			return false;
+
+		__try
+		{
+			if (!LocalChar->IsA(APlayerCharacter::StaticClass()))
+				return false;
+
+			APlayerCharacter* PC = static_cast<APlayerCharacter*>(LocalChar);
+			UCharacterMovementComponent* MoveComp = PC->CharacterMovement;
+			const bool bMoveValid = IsValidCompRaw(MoveComp);
+			const bool bMeshValid = IsValidCompRaw(PC->Mesh);
+			const bool bCtrlValid = (Controller && !IsBadReadPtr(Controller, sizeof(void*)) && Controller->VTable);
+
+			if (PC != g_SpinBotSavedChar)
+			{
+				g_SpinBotSavedChar = PC;
+				g_SpinBotFlagsSaved = false;
+				g_SpinBotMeshRotSaved = false;
+			}
+
+			if (bEnabled)
+			{
+				float Dt = 0.016f;
+				if (g_LastSpinFrameMs != 0 && NowMs > g_LastSpinFrameMs)
+				{
+					Dt = static_cast<float>(NowMs - g_LastSpinFrameMs) * 0.001f;
+					if (Dt > 0.05f) Dt = 0.05f;
+				}
+				g_LastSpinFrameMs = NowMs;
+
+				g_SpinYaw = fmodf(g_SpinYaw + Speed * Dt, 360.0f);
+				if (g_SpinYaw < 0.0f) g_SpinYaw += 360.0f;
+				g_SpinPhase = fmodf(g_SpinPhase + Dt * 8.0f, 6.2831853f);
+
+				if (g_ThirdPersonActive)
+				{
+					if (!g_SpinBotFlagsSaved)
+					{
+						g_SavedUseControllerYaw = PC->bUseControllerRotationYaw;
+						if (bMoveValid)
+						{
+							g_SavedOrientToMovement = MoveComp->bOrientRotationToMovement;
+							g_SavedUseControllerDesiredRot = MoveComp->bUseControllerDesiredRotation;
+						}
+						g_SpinBotFlagsSaved = true;
+					}
+
+					PC->bUseControllerRotationYaw = 0;
+					if (bMoveValid)
+					{
+						MoveComp->bUseControllerDesiredRotation = 0;
+						MoveComp->bOrientRotationToMovement = 0;
+					}
+
+					if (g_SpinBotMeshRotSaved && bMeshValid)
+					{
+						FHitResult DummyHit{};
+						PC->Mesh->K2_SetRelativeRotation(g_SavedMeshRelRot, false, &DummyHit, true);
+						g_SpinBotMeshRotSaved = false;
+					}
+
+					PC->K2_SetActorRotation(FRotator{ 0.0f, g_SpinYaw, 0.0f }, true);
+				}
+				else
+				{
+					// First-person mode: never rotate RootComponent (which drags FirstPersonCameraComponent & Mesh1P).
+					if (g_SpinBotFlagsSaved)
+					{
+						PC->bUseControllerRotationYaw = g_SavedUseControllerYaw;
+						if (bMoveValid)
+						{
+							MoveComp->bOrientRotationToMovement = g_SavedOrientToMovement;
+							MoveComp->bUseControllerDesiredRotation = g_SavedUseControllerDesiredRot;
+						}
+						if (bCtrlValid)
+						{
+							const FRotator CtrlRot = Controller->GetControlRotation();
+							PC->K2_SetActorRotation(FRotator{ 0.0f, CtrlRot.Yaw, 0.0f }, true);
+						}
+						g_SpinBotFlagsSaved = false;
+					}
+
+					if (bMeshValid)
+					{
+						if (!g_SpinBotMeshRotSaved)
+						{
+							g_SavedMeshRelRot = PC->Mesh->RelativeRotation;
+							g_SpinBotMeshRotSaved = true;
+						}
+						FHitResult DummyHit{};
+						PC->Mesh->K2_SetRelativeRotation(FRotator{ 0.0f, g_SpinYaw - 90.0f, 0.0f }, false, &DummyHit, true);
+					}
+				}
+
+				PC->Server_BaseAimRotation = FRotator{ -89.0f, g_SpinYaw, 0.0f };
+				PC->RemoteViewPitch = 192;
+
+				if (bMeshValid)
+				{
+					UAnimInstance* AnimInst = PC->Mesh->GetAnimInstance();
+					if (AnimInst && IsValidCompRaw(AnimInst))
+					{
+						if (g_SpinBotLoggedAnimInst != AnimInst)
+						{
+							g_SpinBotLoggedAnimInst = AnimInst;
+							DX12::Log("[SpinBot] animInst=%p tpV3=%d tpV2=%d tp=%d hbV2=%d hb=%d",
+								(void*)AnimInst,
+								(int)AnimInst->IsA(URoNAnimInstance_PlayerTP_V3::StaticClass()),
+								(int)AnimInst->IsA(URoNAnimInstance_PlayerTP_V2::StaticClass()),
+								(int)AnimInst->IsA(URoNAnimInstance_PlayerTP::StaticClass()),
+								(int)AnimInst->IsA(URoNAnimInstance_HumanBase_V2::StaticClass()),
+								(int)AnimInst->IsA(URoNAnimInstance_HumanBase::StaticClass()));
+						}
+						SafeApplySpinBotAnimPoseRaw(AnimInst, sinf(g_SpinPhase) * 35.0f);
+					}
+				}
+
+				if (g_LastSpinRpcMs == 0 || (NowMs - g_LastSpinRpcMs) >= 33)
+				{
+					g_LastSpinRpcMs = NowMs;
+					PC->Server_UpdateFreeLookCache(FRotator{ -89.0f, g_SpinYaw, 0.0f });
+					PC->Server_UpdateCameraRotationRate(FRotator{ 0.0f, Speed, 0.0f });
+				}
+			}
+			else if (g_SpinBotFlagsSaved || g_SpinBotMeshRotSaved)
+			{
+				if (g_SpinBotFlagsSaved)
+				{
+					PC->bUseControllerRotationYaw = g_SavedUseControllerYaw;
+					if (bMoveValid)
+					{
+						MoveComp->bOrientRotationToMovement = g_SavedOrientToMovement;
+						MoveComp->bUseControllerDesiredRotation = g_SavedUseControllerDesiredRot;
+					}
+					if (bCtrlValid)
+					{
+						const FRotator CtrlRot = Controller->GetControlRotation();
+						PC->K2_SetActorRotation(FRotator{ 0.0f, CtrlRot.Yaw, 0.0f }, true);
+					}
+					g_SpinBotFlagsSaved = false;
+				}
+
+				if (g_SpinBotMeshRotSaved && bMeshValid)
+				{
+					FHitResult DummyHit{};
+					PC->Mesh->K2_SetRelativeRotation(g_SavedMeshRelRot, false, &DummyHit, true);
+					g_SpinBotMeshRotSaved = false;
+				}
+
+				PC->Server_UpdateFreeLookCache(FRotator{ 0.0f, 0.0f, 0.0f });
+				PC->Server_UpdateCameraRotationRate(FRotator{ 0.0f, 0.0f, 0.0f });
+
+				g_LastSpinFrameMs = 0;
+				g_LastSpinRpcMs = 0;
+			}
+
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeUpdateSpinBotRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
+}
+
+void Cheats::UpdateThirdPerson()
+{
+	if (Utils::bIsLoading.load())
+		return;
+
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World)
+		return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
+
+	static const FName FreeCamName = UKismetStringLibrary::Conv_StringToName(L"FreeCam");
+	static const FName DefaultCamName = UKismetStringLibrary::Conv_StringToName(L"Default");
+	SafeUpdateThirdPersonRaw(GVars.ReadyOrNotChar, GVars.PlayerController, CVars.ThirdPerson, CVars.ThirdPersonDistance, FreeCamName, DefaultCamName);
+}
+
+void Cheats::UpdateSpinBot()
+{
+	if (Utils::bIsLoading.load())
+		return;
+
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World)
+		return;
+	if (!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
+
+	SafeUpdateSpinBotRaw(GVars.ReadyOrNotChar, GVars.PlayerController, CVars.SpinBot, CVars.SpinBotSpeed, GetTickCount64());
+}
+
+void Cheats::ApplySpinBotAnimPose(UAnimInstance* AnimInst)
+{
+	if (!CVars.SpinBot || !AnimInst)
+		return;
+
+	SafeApplySpinBotAnimPoseRaw(AnimInst, sinf(g_SpinPhase) * 35.0f);
 }
 
 void Cheats::PenetrateWalls()
@@ -1293,9 +2319,11 @@ void Cheats::RefillLoadout()
 void Cheats::ArrestAll(ETeam Team)
 {
 	UWorld* LiveWorld = UWorld::GetWorld();
-	if (!LiveWorld || LiveWorld != GVars.World || !GVars.PlayerController || !GVars.PlayerController->HasAuthority() ||
+	if (!LiveWorld || LiveWorld != GVars.World || !GVars.PlayerController ||
 		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
 		return;
+
+	const bool bHasAuthority = GVars.PlayerController->HasAuthority();
 
 	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
 	if (Actors.empty()) return;
@@ -1325,7 +2353,7 @@ void Cheats::ArrestAll(ETeam Team)
 
 			if (Char->IsArrested())
 			{
-				if (Char->IsA(ACyberneticCharacter::StaticClass()))
+				if (bHasAuthority && Char->IsA(ACyberneticCharacter::StaticClass()))
 					SafeEnsureLiveArrestScore(static_cast<ACyberneticCharacter*>(Char));
 				if (!Char->HasBeenReported())
 					SafeReportToTOC(GVars.ReadyOrNotChar, Char);
@@ -1333,7 +2361,7 @@ void Cheats::ArrestAll(ETeam Team)
 			}
 
 			bool bWaitForScoring = false;
-			if (Char->IsA(ACyberneticCharacter::StaticClass()))
+			if (bHasAuthority && Char->IsA(ACyberneticCharacter::StaticClass()))
 			{
 				ACyberneticCharacter* CyberChar = static_cast<ACyberneticCharacter*>(Char);
 				if (!HasInitializedScoringBonuses(CyberChar))
@@ -1378,7 +2406,8 @@ void Cheats::ArrestAll(ETeam Team)
 		g_HasPendingArrests.store(!g_PendingArrests.empty(), std::memory_order_release);
 	}
 
-	DX12::Log("[ArrestAll] team=%d zipcuffs=nullptr mgr=%p queued=%d waitScore=%d", (int)Team, (void*)SafeFindScoringManager(), QueuedCount, WaitScoreCount);
+	DX12::Log("[ArrestAll] team=%d auth=%d mgr=%p queued=%d waitScore=%d",
+		(int)Team, (int)bHasAuthority, (void*)SafeFindScoringManager(), QueuedCount, WaitScoreCount);
 }
 
 void Cheats::TickPendingArrests()
@@ -1387,13 +2416,14 @@ void Cheats::TickPendingArrests()
 	std::vector<AReadyOrNotCharacter*> ToReport;
 	std::vector<ACyberneticCharacter*> ToScore;
 	size_t RemainingCount = 0;
+	bool bHasAuthority = false;
 
 	{
 		std::lock_guard<std::mutex> Lock(g_PendingArrestMutex);
 		UWorld* LiveWorld = UWorld::GetWorld();
 		if (g_PendingArrests.empty() || Utils::bIsLoading.load() || !LiveWorld ||
 			!GVars.World || LiveWorld != GVars.World || LiveWorld != g_PendingArrestWorld ||
-			!GVars.PlayerController || !GVars.PlayerController->HasAuthority() ||
+			!GVars.PlayerController ||
 			!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
 		{
 			g_PendingArrests.clear();
@@ -1402,6 +2432,8 @@ void Cheats::TickPendingArrests()
 			g_HasPendingArrests.store(false, std::memory_order_release);
 			return;
 		}
+
+		bHasAuthority = GVars.PlayerController->HasAuthority();
 
 		const uint64_t NowMs = GetTickCount64();
 		if (g_LastPendingArrestCheckMs != 0 && (NowMs - g_LastPendingArrestCheckMs) < 150)
@@ -1425,7 +2457,7 @@ void Cheats::TickPendingArrests()
 
 			if (Target->IsArrested())
 			{
-				if (Target->IsA(ACyberneticCharacter::StaticClass()))
+				if (bHasAuthority && Target->IsA(ACyberneticCharacter::StaticClass()))
 					ToScore.push_back(static_cast<ACyberneticCharacter*>(Target));
 				if (!Target->HasBeenReported())
 					ToReport.push_back(Target);
@@ -1434,7 +2466,7 @@ void Cheats::TickPendingArrests()
 
 			if (!TargetToArrest)
 			{
-				const bool bScoringReady = !Entry.bWaitForScoring ||
+				const bool bScoringReady = !bHasAuthority || !Entry.bWaitForScoring ||
 					!Target->IsA(ACyberneticCharacter::StaticClass()) ||
 					HasInitializedScoringBonuses(static_cast<ACyberneticCharacter*>(Target));
 				if (bScoringReady || (NowMs - Entry.EnqueuedMs) >= 3000)
@@ -1453,10 +2485,13 @@ void Cheats::TickPendingArrests()
 		g_HasPendingArrests.store(RemainingCount != 0, std::memory_order_release);
 	}
 
-	for (ACyberneticCharacter* Cyber : ToScore)
+	if (bHasAuthority)
 	{
-		if (Cyber && Utils::IsValidActor(Cyber) && Cyber->VTable)
-			SafeEnsureLiveArrestScore(Cyber);
+		for (ACyberneticCharacter* Cyber : ToScore)
+		{
+			if (Cyber && Utils::IsValidActor(Cyber) && Cyber->VTable)
+				SafeEnsureLiveArrestScore(Cyber);
+		}
 	}
 
 	for (AReadyOrNotCharacter* Target : ToReport)
@@ -1467,9 +2502,19 @@ void Cheats::TickPendingArrests()
 
 	if (TargetToArrest && Utils::IsValidActor(TargetToArrest) && TargetToArrest->VTable)
 	{
-		SafeArrestCharacter(GVars.ReadyOrNotChar, TargetToArrest, nullptr);
-		DX12::Log("[ArrestAll] TickPendingArrests target=%p remaining=%zu zipcuffs=nullptr",
-			(void*)TargetToArrest, RemainingCount);
+		if (bHasAuthority)
+		{
+			SafeArrestCharacter(GVars.ReadyOrNotChar, TargetToArrest, nullptr);
+			DX12::Log("[ArrestAll] TickPendingArrests target=%p remaining=%zu zipcuffs=nullptr",
+				(void*)TargetToArrest, RemainingCount);
+		}
+		else
+		{
+			void* CuffsPtr = nullptr;
+			const bool bOk = SafeClientArrestCharacterRaw(GVars.ReadyOrNotChar, TargetToArrest, &CuffsPtr);
+			DX12::Log("[ArrestAll][Client] TickPendingArrests target=%p cuffs=%p ok=%d remaining=%zu",
+				(void*)TargetToArrest, CuffsPtr, (int)bOk, RemainingCount);
+		}
 	}
 }
 
@@ -2096,6 +3141,16 @@ void Cheats::RenderEnabledOptions()
 	ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), Localization::T("ACTIVE_FEATURES"));
 	if (CVars.GodMode)
 		ImGui::TextColored(Color, Localization::T("GODMODE"));
+	if (CVars.AutoHeal)
+		ImGui::TextColored(Color, Localization::T("AUTO_HEAL"));
+	if (CVars.InstantTool)
+		ImGui::TextColored(Color, Localization::T("INSTANT_TOOL"));
+	if (CVars.InstantArrest)
+		ImGui::TextColored(Color, Localization::T("INSTANT_ARREST"));
+	if (CVars.ThirdPerson)
+		ImGui::TextColored(Color, Localization::T("THIRD_PERSON"));
+	if (CVars.SpinBot)
+		ImGui::TextColored(Color, Localization::T("SPINBOT"));
 	if (CVars.InfAmmo)
 		ImGui::TextColored(Color, Localization::T("INF_AMMO"));
 	if (CVars.Aimbot)
@@ -2198,18 +3253,17 @@ void Cheats::AutoWin()
 
 void Cheats::UnlockDoors()
 {
-	if (!GVars.GameState) return;
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load())
+		return;
+	if (!GVars.GameState)
+		return;
 
-	AReadyOrNotGameState* GameState = GVars.GameState;
-
-	if (!GameState) return;
-
-	for (ADoor* Door : GameState->AllDoors)
-	{
-		if (!Door) continue;
-
-		Door->bLocked = false;
-	}
+	const bool bAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+	int32 Unlocked = 0;
+	bool bUsedTool = false;
+	SafeUnlockDoorsRaw(GVars.GameState, GVars.ReadyOrNotChar, bAuth, &Unlocked, &bUsedTool);
+	DX12::Log("[UnlockDoors] unlocked=%d viaTool=%d auth=%d", Unlocked, (int)bUsedTool, (int)bAuth);
 }
 
 void Cheats::ListPlayers()

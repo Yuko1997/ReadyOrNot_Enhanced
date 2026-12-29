@@ -632,7 +632,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 			}
 		}
 
-		if (CVars.SilentAim || CVars.ShootFromReticle || ESPSettings.BulletTracers)
+		if (CVars.SilentAim || CVars.ShootFromReticle || CVars.SpinBot || ESPSettings.BulletTracers)
 		{
 			if (Function->Name.ComparisonIndex != 0)
 			{
@@ -656,13 +656,15 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 						if (FuncName == "Server_OnFire") {
 							auto* P = static_cast<Params::BaseMagazineWeapon_Server_OnFire*>(Params);
 							if (IsLocalPlayerShot) {
-								if (CVars.ShootFromReticle && GVars.PlayerController && Utils::IsValidActor(GVars.PlayerController)) {
+								if ((CVars.ShootFromReticle || CVars.SpinBot) && GVars.PlayerController && Utils::IsValidActor(GVars.PlayerController)) {
 									FVector ReticleSpawnLoc, ReticleDir;
 									if (GVars.PlayerController->DeprojectScreenPositionToWorld(
 										GVars.ScreenSize.x / 2.0f + MiscSettings.ReticlePosition.x,
 										GVars.ScreenSize.y / 2.0f + MiscSettings.ReticlePosition.y,
 										&ReticleSpawnLoc, &ReticleDir
 									)) {
+										if (CVars.ThirdPerson)
+											ReticleSpawnLoc = ReticleSpawnLoc + ReticleDir * (CVars.ThirdPersonDistance + 45.0f);
 										P->SpawnLoc = ReticleSpawnLoc;
 										P->Direction = UKismetMathLibrary::Conv_VectorToRotator(ReticleDir);
 									}
@@ -673,13 +675,15 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 						else if (FuncName == "OnFire") {
 							auto* P = static_cast<Params::BaseMagazineWeapon_OnFire*>(Params);
 							if (IsLocalPlayerShot) {
-								if (CVars.ShootFromReticle && GVars.PlayerController && Utils::IsValidActor(GVars.PlayerController)) {
+								if ((CVars.ShootFromReticle || CVars.SpinBot) && GVars.PlayerController && Utils::IsValidActor(GVars.PlayerController)) {
 									FVector ReticleSpawnLoc, ReticleDir;
 									if (GVars.PlayerController->DeprojectScreenPositionToWorld(
 										GVars.ScreenSize.x / 2.0f + MiscSettings.ReticlePosition.x,
 										GVars.ScreenSize.y / 2.0f + MiscSettings.ReticlePosition.y,
 										&ReticleSpawnLoc, &ReticleDir
 									)) {
+										if (CVars.ThirdPerson)
+											ReticleSpawnLoc = ReticleSpawnLoc + ReticleDir * (CVars.ThirdPersonDistance + 45.0f);
 										P->SpawnLoc = ReticleSpawnLoc;
 										P->Direction = UKismetMathLibrary::Conv_VectorToRotator(ReticleDir);
 									}
@@ -754,6 +758,19 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 					}
 				}
 			}
+		}
+		if (CVars.SpinBot && Object->IsA(UAnimInstance::StaticClass()) &&
+			GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar) &&
+			GVars.ReadyOrNotChar->Mesh && !IsBadReadPtr(GVars.ReadyOrNotChar->Mesh, sizeof(void*)) &&
+			GVars.ReadyOrNotChar->Mesh->VTable &&
+			Object == GVars.ReadyOrNotChar->Mesh->GetAnimInstance() &&
+			Function->Name.ComparisonIndex != 0 &&
+			Function->GetName() == "BlueprintUpdateAnimation")
+		{
+			if (oProcessEvent) oProcessEvent(Object, Function, Params);
+			Cheats::ApplySpinBotAnimPose(static_cast<UAnimInstance*>(const_cast<UObject*>(Object)));
+			bInsideHook = false;
+			return;
 		}
 	}
 	catch (...) {
