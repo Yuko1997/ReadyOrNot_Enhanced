@@ -6,7 +6,6 @@ namespace OverlayWindow
 	void GetOverlaySize(float& outW, float& outH);
 }
 // Core utility types and constants
-void cerrf(const char* Format, ...);
 struct Colors
 {
 	static const ImU32 White = IM_COL32(255, 255, 255, 255);
@@ -42,40 +41,18 @@ struct PlayerCheatData
 
 inline std::unordered_map<APlayerCharacter*, PlayerCheatData> PlayerCheatMap;
 
-
-
-inline float GetDistance(AActor* Actor, FVector AActorLocation)
-{
-	if (!Actor || !Actor->RootComponent)
-		return -1.0f;
-	const auto RootComponent = Actor->RootComponent;
-	auto deltaX = (float)(RootComponent->RelativeLocation.X - AActorLocation.X);
-	auto deltaY = (float)(RootComponent->RelativeLocation.Y - AActorLocation.Y);
-	auto deltaZ = (float)(RootComponent->RelativeLocation.Z - AActorLocation.Z);
-
-	return (float)std::sqrt(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
-}
-
 struct Utils
 {
 	static UWorld* GetWorldSafe(); // can return nullptr
 	static APlayerController* GetPlayerController(); // can return nullptr
 	static std::vector<AActor*> GetActorsSnapshot(); // cached copy, ~10 Hz, includes streaming sub-levels
-	static std::vector<AActor*> GetAllActors();
 	static unsigned ConvertImVec4toU32(ImVec4 Color);
 	static void PrintActors(const char* Exclude);
-	static FRotator VectorToRotation(const FVector& Vec);
 	static AActor* GetBestTarget(APlayerController* ViewPoint, bool TargetCivs, bool TargetArrested, bool TargetSurrendered, bool TargetDead, float MaxFOV, bool RequiresLOS, std::string TargetBone, bool TargetAll, bool ExcludeTargetSuspects = false);
 	static void DrawFOV(float MaxFOV, float Thickness);
-	static void DrawSnapLine(FVector TargetPos, float Thickness);
-	static FVector FRotatorToVector(const FRotator& Rot);
 	static PlayerCheatData& GetPlayerCheats(APlayerCharacter* Player);
 	static bool IsValidActor(AActor* Actor);
-	static float GetFOVFromScreenCoords(const ImVec2& ScreenLocation);
-	static ImVec2 FVector2DToImVec2(FVector2D Vector);
-	static FRotator GetRotationToTarget(const FVector& Start, const FVector& Target);
 	static FVector2D ImVec2ToFVector2D(ImVec2 Vector);
-	static ACharacter* GetNearestCharacter(ETeam Team);
 	static void Error(std::string msg);
 	static bool IsTargetSuspect(AActor* Actor);
 	static bool IsMissionTarget(AActor* Actor);
@@ -85,7 +62,6 @@ struct Utils
 	static void LogMissionTargetDiagnostics();
 	static bool IsInLoadingState();
 
-	static inline std::vector<FName> CachedSuspectTagNames;
 	static inline std::atomic<bool> bIsLoading{ false };
 };
 
@@ -206,53 +182,3 @@ struct Variables
 			ScreenSize = ImVec2(OverlayW, OverlayH);
 	}
 } inline GVars;
-
-static inline float Dot3(const FVector& A, const FVector& B)
-{
-	return (float)A.X * (float)B.X + (float)A.Y * (float)B.Y + (float)A.Z * (float)B.Z;
-}
-
-static inline float Length3(const FVector& V)
-{
-	return sqrtf((float)V.X * (float)V.X + (float)V.Y * (float)V.Y + (float)V.Z * (float)V.Z);
-}
-
-static inline FVector Normalize(const FVector& V)
-{
-	float L = Length3(V);
-	if (L <= 0.0001f) return FVector{ 0,0,0 };
-	return FVector{ V.X / L, V.Y / L, V.Z / L };
-}
-
-static inline float ClampFloat(float v, float a, float b)
-{
-	return v < a ? a : (v > b ? b : v);
-}
-
-static inline float AngleDegFromDot(float Dot)
-{
-	Dot = ClampFloat(Dot, -1.0f, 1.0f);
-	return acosf(Dot) * (180.0f / 3.1415926535f);
-}
-
-static inline void ClampRotator(FRotator& R)
-{
-	R.Normalize();
-
-	if (R.Pitch > 89.f)  R.Pitch = 89.f;
-	if (R.Pitch < -89.f) R.Pitch = -89.f;
-	R.Roll = 0.f;
-}
-
-static inline FVector ForwardFromRot(const FRotator& Rot)
-{
-	float PitchRad = (float)Rot.Pitch * (3.1415926535f / 180.0f);
-	float YawRad = (float)Rot.Yaw * (3.1415926535f / 180.0f);
-
-	float CP = cosf(PitchRad);
-	return FVector{
-		cosf(YawRad) * CP,
-		sinf(YawRad) * CP,
-		sinf(PitchRad)
-	};
-}

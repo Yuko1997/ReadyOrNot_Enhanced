@@ -1,7 +1,5 @@
 #include "pch.h"
 
-bool Init = false;
-
 void Cheats::Aimbot()
 {
 	if (!CVars.Aimbot || Utils::bIsLoading)

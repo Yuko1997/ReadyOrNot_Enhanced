@@ -61,7 +61,136 @@ namespace
 	std::string g_LastAttemptedPlayerName;
 	int g_CustomNameRetryCount = 0;
 	uint64_t g_LastCustomNameAttemptMs = 0;
-	uint64_t g_LastServerLowReadyMs = 0;
+	bool g_CustomNameApplied = false;
+
+	bool g_InfAmmoInventoryModified = false;
+	bool g_SpeedModified = false;
+	bool g_FovModified = false;
+	bool g_LobbyWeaponsApplied = false;
+	bool g_OfficialScoreApplied = false;
+
+	struct SavedWeaponModState
+	{
+		bool bSavedInfAmmo = false;
+		uint8 OrigInfiniteAmmo = 0;
+
+		bool bSavedSafeMode = false;
+		bool OrigHasSafeMode = false;
+		EFireMode OrigFireMode = EFireMode::FM_Single;
+
+		bool bSavedPenetrate = false;
+		float OrigAmmoPenDist = 0.0f;
+		uint8 OrigAmmoPenLevel = 0;
+		float OrigWeaponPenDist = 0.0f;
+
+		bool bSavedAutoFire = false;
+		std::vector<EFireMode> OrigAvailableFireModes;
+
+		bool bSavedInstaKill = false;
+		float OrigAmmoDismemberment = 0.0f;
+		float OrigAmmoDamage = 0.0f;
+		float OrigAmmoDurability = 0.0f;
+
+		bool bSavedFireRate = false;
+		float OrigFireRate = 0.0f;
+
+		bool bSavedSpread = false;
+		FRotator OrigSpreadPattern{};
+		FRotator OrigPendingSpread{};
+		float OrigSpreadReturnRate = 0.0f;
+		float OrigFirstShotSpread = 0.0f;
+		float OrigVelocitySpreadMultiplier = 0.0f;
+		float OrigVelocityRecoilMultiplier_Spread = 0.0f;
+		float OrigADSSpreadMultiplier = 0.0f;
+		bool OrigIgnoreAmmoTypeSpread = false;
+
+		bool bSavedRecoil = false;
+		float OrigRecoilMultiplierPitch = 0.0f;
+		float OrigRecoilMultiplierYaw = 0.0f;
+		float OrigFirstShotRecoil = 0.0f;
+		float OrigRecoilFireStrength = 0.0f;
+		float OrigRecoilFireStrengthFirst = 0.0f;
+		float OrigRecoilAngleStrength = 0.0f;
+		float OrigRecoilRandomness = 0.0f;
+		float OrigRecoilFireADSModifier = 0.0f;
+		float OrigRecoilAngleADSModifier = 0.0f;
+		float OrigRecoilBuildupADSModifier = 0.0f;
+		bool OrigRecoilHasBuildup = false;
+		float OrigRecoilBuildupDampStrength = 0.0f;
+		float OrigWobble = 0.0f;
+		float OrigFirstShotResetTime = 0.0f;
+		std::vector<FRotator> OrigRecoilPattern;
+		FVector OrigRecoilPositionBuildup{};
+		FRotator OrigRecoilRotationBuildup{};
+		float OrigVelocityRecoilMultiplier = 0.0f;
+		float OrigADSRecoilMultiplier = 0.0f;
+		TSubclassOf<ULegacyCameraShake> OrigFireCameraShake{};
+		UCameraShakeBase* OrigFireCameraShakeInst = nullptr;
+		TSubclassOf<ULegacyCameraShake> OrigReloadCameraShake{};
+		TSubclassOf<ULegacyCameraShake> OrigReloadEmptyCameraShake{};
+		FVector OrigProcRecoilTrans{};
+		FRotator OrigProcRecoilRot{};
+		FVector OrigProcRecoilTransBuildup{};
+		FRotator OrigProcRecoilRotBuildup{};
+		bool OrigCalculateProcRecoil = false;
+		float OrigCurrentHighTimer = 0.0f;
+		float OrigFireHighTimer = 0.0f;
+		float OrigRecoilFireTime = 0.0f;
+		float OrigRecoilReturnRate = 0.0f;
+		float OrigRecoilReturnInterpSpeed = 0.0f;
+		float OrigRecoilReturnPercentage = 0.0f;
+		float OrigRecoilDampStrength = 0.0f;
+		bool OrigUseFireLoopAnims = false;
+	};
+
+	struct SavedCharRecoilState
+	{
+		FRotator WeaponBobRot{};
+		FVector WeaponBobTrans{};
+		FRotator CameraBobRot{};
+		FVector CameraBobTrans{};
+		FVector MeshspaceRecoilMovementMultiplier{};
+		float RecoilSpeed = 0.0f;
+	};
+
+	struct SavedLowReadyVolumeState
+	{
+		bool bInside = false;
+		bool bAimingAt = false;
+	};
+
+	struct SavedDisableEquipState
+	{
+		AReadyOrNotGameState* GameState = nullptr;
+		bool bSaved = false;
+		bool bOrig = false;
+	};
+
+	struct SavedOfficialScoreState
+	{
+		AScoringManager* Mgr = nullptr;
+		bool bSavedMgr = false;
+		bool OrigOfficial = false;
+		AReadyOrNotPlayerController* PC = nullptr;
+		bool bSavedPC = false;
+		bool OrigClientModded = false;
+		UCommanderProfile* Profile = nullptr;
+		bool bSavedProfile = false;
+		bool OrigProfileModded = false;
+	};
+
+	std::mutex g_WeaponModBackupMutex;
+	UWorld* g_WeaponModBackupWorld = nullptr;
+	std::unordered_map<ABaseMagazineWeapon*, SavedWeaponModState> g_SavedWeaponMods;
+	std::unordered_map<APlayerCharacter*, SavedCharRecoilState> g_SavedCharRecoil;
+
+	std::mutex g_LobbyBackupMutex;
+	UWorld* g_LobbyBackupWorld = nullptr;
+	std::unordered_map<AForceLowReadyVolume*, SavedLowReadyVolumeState> g_SavedLowReadyVolumes;
+	SavedDisableEquipState g_SavedDisableEquip;
+
+	SavedOfficialScoreState g_SavedOfficialScore;
+	UWorld* g_OfficialScoreBackupWorld = nullptr;
 
 	struct SavedNonLethalWeaponState
 	{
@@ -246,44 +375,6 @@ namespace
 		{
 			DX12::Log("[SEH] CanReportActorToTOC exception 0x%08X (actor=%p)", GetExceptionCode(), (void*)Actor);
 			return false;
-		}
-	}
-
-	AZipcuffs* SafeGetLocalZipcuffs(AReadyOrNotCharacter* LocalChar)
-	{
-		if (!LocalChar || !Utils::IsValidActor(LocalChar)) return nullptr;
-		__try
-		{
-			UInventoryComponent* Inv = LocalChar->InventoryComp;
-			if (!Inv || IsBadReadPtr(Inv, sizeof(void*)) || !UKismetSystemLibrary::IsValid(Inv))
-				return nullptr;
-
-			UClass* ZipcuffsClass = AZipcuffs::StaticClass();
-			ABaseItem* Item = Inv->GetInventoryItemOfClass(ZipcuffsClass, true);
-			if (!Item)
-				Item = Inv->GetInventoryItemOfClass(ZipcuffsClass, false);
-
-			if (!Item)
-			{
-				TArray<ABaseItem*> Items = Inv->GetInventoryItems();
-				const int32 Count = Items.Num();
-				for (int32 i = 0; i < Count; ++i)
-				{
-					ABaseItem* Candidate = Items[i];
-					if (Candidate && Utils::IsValidActor(Candidate) && Candidate->IsA(ZipcuffsClass))
-					{
-						Item = Candidate;
-						break;
-					}
-				}
-			}
-
-			return (Item && Utils::IsValidActor(Item)) ? static_cast<AZipcuffs*>(Item) : nullptr;
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			DX12::Log("[SEH] GetLocalZipcuffs exception 0x%08X", GetExceptionCode());
-			return nullptr;
 		}
 	}
 
@@ -783,7 +874,7 @@ namespace
 		DX12::Log("[GetAllEvidence] complete evidence=%d/%d", Collected, Total);
 	}
 
-	void SafeArrestCharacter(AReadyOrNotCharacter* LocalChar, AReadyOrNotCharacter* TargetChar, AZipcuffs* Zipcuffs)
+	void SafeArrestCharacter(AReadyOrNotCharacter* LocalChar, AReadyOrNotCharacter* TargetChar)
 	{
 		if (!LocalChar || !TargetChar) return;
 		bool bIsCyber = false;
@@ -806,7 +897,6 @@ namespace
 
 			if (LocalChar->CurrentlyArresting == TargetChar)
 				LocalChar->CurrentlyArresting = nullptr;
-			(void)Zipcuffs;
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
@@ -867,7 +957,25 @@ void Cheats::ClearPendingWorldQueues()
 		g_LastSpinRpcMs = 0;
 		g_SpinBotLoggedAnimInst = nullptr;
 		g_HasSilentAimClientSeed.store(false, std::memory_order_release);
-		g_LastServerLowReadyMs = 0;
+		g_InfAmmoInventoryModified = false;
+		g_SpeedModified = false;
+		g_FovModified = false;
+		g_LobbyWeaponsApplied = false;
+		g_OfficialScoreApplied = false;
+		g_SavedOfficialScore = SavedOfficialScoreState{};
+		g_OfficialScoreBackupWorld = nullptr;
+	}
+	{
+		std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+		g_SavedWeaponMods.clear();
+		g_SavedCharRecoil.clear();
+		g_WeaponModBackupWorld = nullptr;
+	}
+	{
+		std::lock_guard<std::mutex> Lock(g_LobbyBackupMutex);
+		g_SavedLowReadyVolumes.clear();
+		g_SavedDisableEquip = SavedDisableEquipState{};
+		g_LobbyBackupWorld = nullptr;
 	}
 	{
 		std::lock_guard<std::mutex> Lock(g_FullScoreOnKillMutex);
@@ -952,11 +1060,6 @@ void Cheats::FlushGameThreadActions()
 		SafeInvokeAction(&Action);
 	}
 }
-
-FRChatMessage Msg;
-std::vector<AActor*> ActorsCopy;
-
-std::vector<bool> CheatToggles;
 
 ImVec2 CheatOptionsWindowSize = ImVec2(0, 0);
 
@@ -1217,8 +1320,13 @@ void Cheats::ToggleInfAmmo()
 		int32 UpdatedResources = 0;
 		if (SafeSyncInventoryResourcesRaw(GVars.ReadyOrNotChar, CVars.InfAmmo, &UpdatedResources) && UpdatedResources > 0)
 		{
+			g_InfAmmoInventoryModified = CVars.InfAmmo;
 			DX12::Log("[InfAmmo] Synced UResourceComponent items=%d enabled=%d",
 				UpdatedResources, (int)CVars.InfAmmo);
+		}
+		else if (!CVars.InfAmmo)
+		{
+			g_InfAmmoInventoryModified = false;
 		}
 
 		ABaseMagazineWeapon* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
@@ -1227,6 +1335,22 @@ void Cheats::ToggleInfAmmo()
 
 		if (GVars.PlayerController->HasAuthority())
 		{
+			if (CVars.InfAmmo)
+			{
+				std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+				if (g_WeaponModBackupWorld != LiveWorld)
+				{
+					g_SavedWeaponMods.clear();
+					g_SavedCharRecoil.clear();
+					g_WeaponModBackupWorld = LiveWorld;
+				}
+				auto& S = g_SavedWeaponMods[Gun];
+				if (!S.bSavedInfAmmo)
+				{
+					S.bSavedInfAmmo = true;
+					S.OrigInfiniteAmmo = Gun->bInfiniteAmmo;
+				}
+			}
 			Gun->bInfiniteAmmo = CVars.InfAmmo;
 			return;
 		}
@@ -2207,8 +2331,24 @@ void Cheats::PenetrateWalls()
 		Utils::Error("Weapon Invalid: RemoveSpread ; Misc.cpp");
 		return;
 	}
-	auto* Character = reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
-	auto* Gun = Character->GetEquippedWeapon();
+	auto* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+	{
+		std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+		if (g_WeaponModBackupWorld != GVars.World)
+		{
+			g_SavedWeaponMods.clear();
+			g_SavedCharRecoil.clear();
+			g_WeaponModBackupWorld = GVars.World;
+		}
+		auto& S = g_SavedWeaponMods[Gun];
+		if (!S.bSavedPenetrate)
+		{
+			S.bSavedPenetrate = true;
+			S.OrigAmmoPenDist = Gun->CurrentAmmoType.PenetrationDistance;
+			S.OrigAmmoPenLevel = Gun->CurrentAmmoType.PenetrationLevel;
+			S.OrigWeaponPenDist = Gun->PenetrationDistance;
+		}
+	}
 
 	Gun->CurrentAmmoType.PenetrationDistance = 100000;
 	Gun->CurrentAmmoType.PenetrationLevel = 10;
@@ -2228,8 +2368,28 @@ void Cheats::AddAutoFire()
 		Utils::Error("Weapon Invalid: AddAutoFire ; Misc.cpp");
 		return;
 	}
-	auto* Character = reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
-	auto* Gun = Character->GetEquippedWeapon();
+	auto* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+	{
+		std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+		if (g_WeaponModBackupWorld != GVars.World)
+		{
+			g_SavedWeaponMods.clear();
+			g_SavedCharRecoil.clear();
+			g_WeaponModBackupWorld = GVars.World;
+		}
+		auto& S = g_SavedWeaponMods[Gun];
+		if (!S.bSavedAutoFire)
+		{
+			S.bSavedAutoFire = true;
+			S.OrigAvailableFireModes.clear();
+			const int32 Num = Gun->AvailableFireModes.Num();
+			if (Num > 0 && Num < 32)
+			{
+				for (int32 i = 0; i < Num; ++i)
+					S.OrigAvailableFireModes.push_back(Gun->AvailableFireModes[i]);
+			}
+		}
+	}
 
 	Gun->AvailableFireModes.Add(EFireMode::FM_Auto);
 }
@@ -2247,8 +2407,24 @@ void Cheats::InstaKill()
 		return;
 	}
 
-	auto* Character = reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
-	auto* Gun = Character->GetEquippedWeapon();
+	auto* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+	{
+		std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+		if (g_WeaponModBackupWorld != GVars.World)
+		{
+			g_SavedWeaponMods.clear();
+			g_SavedCharRecoil.clear();
+			g_WeaponModBackupWorld = GVars.World;
+		}
+		auto& S = g_SavedWeaponMods[Gun];
+		if (!S.bSavedInstaKill)
+		{
+			S.bSavedInstaKill = true;
+			S.OrigAmmoDismemberment = Gun->CurrentAmmoType.DismembermentDamage;
+			S.OrigAmmoDamage = Gun->CurrentAmmoType.Damage;
+			S.OrigAmmoDurability = Gun->CurrentAmmoType.DurabilityDamage;
+		}
+	}
 	Gun->CurrentAmmoType.DismembermentDamage = 100000;
 	Gun->CurrentAmmoType.Damage = 10000;
 	Gun->CurrentAmmoType.DurabilityDamage = 10000;
@@ -2267,9 +2443,23 @@ void Cheats::SetFireRate(float FireRateMult)
 		return;
 	}
 
-	auto* Character = reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
-	auto* Gun = Character->GetEquippedWeapon();
-	
+	auto* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+	{
+		std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+		if (g_WeaponModBackupWorld != GVars.World)
+		{
+			g_SavedWeaponMods.clear();
+			g_SavedCharRecoil.clear();
+			g_WeaponModBackupWorld = GVars.World;
+		}
+		auto& S = g_SavedWeaponMods[Gun];
+		if (!S.bSavedFireRate)
+		{
+			S.bSavedFireRate = true;
+			S.OrigFireRate = Gun->FireRate;
+		}
+	}
+
 	Gun->FireRate = 60 / FireRateMult; // Fire rate has to be adjusted from RPM to delay between shots
 
 	//Gun->RefireDelay = 0.0f;
@@ -2289,6 +2479,28 @@ void Cheats::RemoveSpread()
 	}
 
 	ABaseMagazineWeapon* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+	{
+		std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+		if (g_WeaponModBackupWorld != GVars.World)
+		{
+			g_SavedWeaponMods.clear();
+			g_SavedCharRecoil.clear();
+			g_WeaponModBackupWorld = GVars.World;
+		}
+		auto& S = g_SavedWeaponMods[Gun];
+		if (!S.bSavedSpread)
+		{
+			S.bSavedSpread = true;
+			S.OrigSpreadPattern = Gun->SpreadPattern;
+			S.OrigPendingSpread = Gun->PendingSpread;
+			S.OrigSpreadReturnRate = Gun->SpreadReturnRate;
+			S.OrigFirstShotSpread = Gun->FirstShotSpread;
+			S.OrigVelocitySpreadMultiplier = Gun->VelocitySpreadMultiplier;
+			S.OrigVelocityRecoilMultiplier_Spread = Gun->VelocityRecoilMultiplier;
+			S.OrigADSSpreadMultiplier = Gun->ADSSpreadMultiplier;
+			S.OrigIgnoreAmmoTypeSpread = Gun->bIgnoreAmmoTypeSpread;
+		}
+	}
 
 	// Spread removal
 	Gun->SpreadPattern = FRotator();
@@ -2315,7 +2527,74 @@ void Cheats::RemoveRecoil()
 	}
 
 	APlayerCharacter* Character = reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
-	ABaseMagazineWeapon * Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+	ABaseMagazineWeapon* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+	{
+		std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+		if (g_WeaponModBackupWorld != GVars.World)
+		{
+			g_SavedWeaponMods.clear();
+			g_SavedCharRecoil.clear();
+			g_WeaponModBackupWorld = GVars.World;
+		}
+		auto& S = g_SavedWeaponMods[Gun];
+		if (!S.bSavedRecoil)
+		{
+			S.bSavedRecoil = true;
+			S.OrigRecoilMultiplierPitch = Gun->RecoilMultiplierPitch;
+			S.OrigRecoilMultiplierYaw = Gun->RecoilMultiplierYaw;
+			S.OrigFirstShotRecoil = Gun->FirstShotRecoil;
+			S.OrigRecoilFireStrength = Gun->RecoilFireStrength;
+			S.OrigRecoilFireStrengthFirst = Gun->RecoilFireStrengthFirst;
+			S.OrigRecoilAngleStrength = Gun->RecoilAngleStrength;
+			S.OrigRecoilRandomness = Gun->RecoilRandomness;
+			S.OrigRecoilFireADSModifier = Gun->RecoilFireADSModifier;
+			S.OrigRecoilAngleADSModifier = Gun->RecoilAngleADSModifier;
+			S.OrigRecoilBuildupADSModifier = Gun->RecoilBuildupADSModifier;
+			S.OrigRecoilHasBuildup = Gun->RecoilHasBuildup;
+			S.OrigRecoilBuildupDampStrength = Gun->RecoilBuildupDampStrength;
+			S.OrigWobble = Gun->Wobble;
+			S.OrigFirstShotResetTime = Gun->FirstShotResetTime;
+			S.OrigRecoilPattern.clear();
+			const int32 PatNum = Gun->RecoilPattern.Num();
+			if (PatNum > 0 && PatNum < 256)
+			{
+				for (int32 i = 0; i < PatNum; ++i)
+					S.OrigRecoilPattern.push_back(Gun->RecoilPattern[i]);
+			}
+			S.OrigRecoilPositionBuildup = Gun->RecoilPositionBuildup;
+			S.OrigRecoilRotationBuildup = Gun->RecoilRotationBuildup;
+			S.OrigVelocityRecoilMultiplier = Gun->VelocityRecoilMultiplier;
+			S.OrigADSRecoilMultiplier = Gun->ADSRecoilMultiplier;
+			S.OrigFireCameraShake = Gun->FireCameraShake;
+			S.OrigFireCameraShakeInst = Gun->FireCameraShakeInst;
+			S.OrigReloadCameraShake = Gun->Reload_CameraShake;
+			S.OrigReloadEmptyCameraShake = Gun->ReloadEmpty_CameraShake;
+			S.OrigProcRecoilTrans = Gun->ProcRecoil_Trans;
+			S.OrigProcRecoilRot = Gun->ProcRecoil_Rot;
+			S.OrigProcRecoilTransBuildup = Gun->ProcRecoil_Trans_Buildup;
+			S.OrigProcRecoilRotBuildup = Gun->ProcRecoil_Rot_Buildup;
+			S.OrigCalculateProcRecoil = Gun->bCalculateProcRecoil;
+			S.OrigCurrentHighTimer = Gun->CurrentHighTimer;
+			S.OrigFireHighTimer = Gun->FireHighTimer;
+			S.OrigRecoilFireTime = Gun->RecoilFireTime;
+			S.OrigRecoilReturnRate = Gun->RecoilReturnRate;
+			S.OrigRecoilReturnInterpSpeed = Gun->RecoilReturnInterpSpeed;
+			S.OrigRecoilReturnPercentage = Gun->RecoilReturnPercentage;
+			S.OrigRecoilDampStrength = Gun->RecoilDampStrength;
+			S.OrigUseFireLoopAnims = Gun->bUseFireLoopAnims;
+		}
+		if (g_SavedCharRecoil.find(Character) == g_SavedCharRecoil.end())
+		{
+			SavedCharRecoilState CS{};
+			CS.WeaponBobRot = Character->WeaponBobRot;
+			CS.WeaponBobTrans = Character->WeaponBobTrans;
+			CS.CameraBobRot = Character->CameraBobRot;
+			CS.CameraBobTrans = Character->CameraBobTrans;
+			CS.MeshspaceRecoilMovementMultiplier = Character->MeshspaceRecoilMovementMultiplier;
+			CS.RecoilSpeed = Character->RecoilSpeed;
+			g_SavedCharRecoil.emplace(Character, CS);
+		}
+	}
 
 	// Recoil removal
 	Gun->RecoilMultiplierPitch = 0.0f;
@@ -2333,7 +2612,7 @@ void Cheats::RemoveRecoil()
 	Gun->Wobble = 0.0f;
 	Gun->FirstShotRecoil = 0.0f;
 	Gun->FirstShotResetTime = 0.0f;
-	Gun->RecoilPattern = TArray<FRotator>();
+	Gun->RecoilPattern.Clear();
 	Gun->RecoilPositionBuildup = FVector();
 	Gun->RecoilRotationBuildup = FRotator();
 	Gun->VelocityRecoilMultiplier = 0.0f;
@@ -2365,14 +2644,24 @@ void Cheats::RemoveRecoil()
 
 void Cheats::SetPlayerSpeed()
 {
+	if (!GVars.ReadyOrNotChar || !GVars.PlayerController || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		return;
 	APlayerCharacter* PlayerChar = reinterpret_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
-
-	if (PlayerChar)
+	if (CVars.SpeedEnabled)
 	{
 		if (GVars.PlayerController->HasAuthority())
 			PlayerChar->Server_SetWalkSpeed(240.0f * CVars.Speed, 240.0f * CVars.Speed); // 240 is default walk speed
 		else
 			PlayerChar->Client_SetWalkSpeed(240.0f * CVars.Speed, 240.0f * CVars.Speed); // 240 is default walk speed
+		g_SpeedModified = true;
+	}
+	else if (g_SpeedModified)
+	{
+		if (GVars.PlayerController->HasAuthority())
+			PlayerChar->Server_SetWalkSpeed(240.0f, 240.0f);
+		else
+			PlayerChar->Client_SetWalkSpeed(240.0f, 240.0f);
+		g_SpeedModified = false;
 	}
 }
 
@@ -2726,7 +3015,7 @@ void Cheats::TickPendingArrests()
 	{
 		if (bHasAuthority)
 		{
-			SafeArrestCharacter(GVars.ReadyOrNotChar, TargetToArrest, nullptr);
+			SafeArrestCharacter(GVars.ReadyOrNotChar, TargetToArrest);
 			DX12::Log("[ArrestAll] TickPendingArrests target=%p remaining=%zu zipcuffs=nullptr",
 				(void*)TargetToArrest, RemainingCount);
 		}
@@ -3428,8 +3717,6 @@ void Cheats::RenderEnabledOptions()
 		ImGui::TextColored(Color, Localization::T("SPEED_X_1F"), CVars.Speed);
 	if (CVars.SilentAim)
 		ImGui::TextColored(Color, Localization::T("SILENT_AIM"));
-	if (CVars.NoClip)
-		ImGui::TextColored(Color, Localization::T("NOCLIP"));
 	if (CVars.Reticle)
 		ImGui::TextColored(Color, Localization::T("CUSTOM_RETICLE"));
 	if (CVars.TriggerBot)
@@ -3448,19 +3735,12 @@ void Cheats::RenderEnabledOptions()
 	ImGui::End();
 }
 
-void Cheats::Lean()
-{
-	if (!GVars.ReadyOrNotChar) return;
-
-	GVars.ReadyOrNotChar->QuickLeanAmount = 100000.0f;
-	GVars.ReadyOrNotChar->QuickLeanIntensity = 1000000.0f;
-}
-
 void Cheats::ChangeFOV()
 {
 	if (!GVars.ReadyOrNotChar || !GVars.PlayerController) return;
 
-		GVars.PlayerController->FOV(CVars.FOV);
+	GVars.PlayerController->FOV(CVars.FOV);
+	g_FovModified = true;
 }
 
 void Cheats::AutoWin()
@@ -3573,52 +3853,53 @@ void Cheats::ListPlayers()
 			ImGui::PushID((ID + "GodMode").c_str());
 			if (ImGui::Checkbox(Localization::T("GODMODE"), &Utils::GetPlayerCheats(Player).GodMode))
 			{
-				Player->bGodMode = Utils::GetPlayerCheats(Player).GodMode;
+				const bool bVal = Utils::GetPlayerCheats(Player).GodMode;
+				Cheats::EnqueueGameThreadAction([Player, bVal]()
+				{
+					if (Utils::IsValidActor(Player))
+						Player->bGodMode = bVal;
+				});
 			}
 			ImGui::PopID();
 			ImGui::SameLine();
 			ImGui::PushID((ID + "InfAmmo").c_str());
 			if (ImGui::Checkbox(Localization::T("INF_AMMO"), &Utils::GetPlayerCheats(Player).InfAmmo))
 			{
-				if (Player->GetEquippedWeapon())
+				const bool bVal = Utils::GetPlayerCheats(Player).InfAmmo;
+				Cheats::EnqueueGameThreadAction([Player, bVal]()
 				{
-					Player->GetEquippedWeapon()->bInfiniteAmmo = Utils::GetPlayerCheats(Player).InfAmmo;
-				}
+					if (Utils::IsValidActor(Player) && Player->GetEquippedWeapon())
+						Player->GetEquippedWeapon()->bInfiniteAmmo = bVal;
+				});
 			}
 			ImGui::PopID();
 			ImGui::PushID((ID + "Teleport").c_str());
 			if (ImGui::Button(Localization::T("TELEPORT_TO_ME")))
 			{
-				if (GVars.ReadyOrNotChar)
-					Player->Server_TeleportPlayerToLocation(GVars.ReadyOrNotChar->K2_GetActorLocation(), GVars.ReadyOrNotChar->K2_GetActorLocation());
+				Cheats::EnqueueGameThreadAction([Player]()
+				{
+					if (GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar) && Utils::IsValidActor(Player))
+					{
+						const FVector Loc = GVars.ReadyOrNotChar->K2_GetActorLocation();
+						Player->Server_TeleportPlayerToLocation(Loc, Loc);
+					}
+				});
 			}
 			ImGui::PopID();
 			ImGui::PushID((ID + "Speed").c_str());
 			ImGui::SameLine();
 			if (ImGui::Button(Localization::T("GIVE_SUPER_SPEED")))
 			{
-				Player->Server_SetWalkSpeed(240.0f * 10, 1000);
+				Cheats::EnqueueGameThreadAction([Player]()
+				{
+					if (Utils::IsValidActor(Player))
+						Player->Server_SetWalkSpeed(240.0f * 10, 1000);
+				});
 			}
 			ImGui::PopID();
 		}
 	}
 	ImGui::End();
-}
-
-void Cheats::NoClipToggle()
-{
-	if (!GVars.ReadyOrNotChar || !GVars.PlayerController)
-	{
-		Utils::Error("[ERROR]: NoClipToggle ; Invalid Player Character or Controller");
-		return;
-	}
-
-	auto* RONMovementComponent = GVars.ReadyOrNotChar->CharacterMovement;
-	auto* RONCharacter = GVars.ReadyOrNotChar;
-
-	RONMovementComponent->MovementState.bCanFly = true;
-	RONMovementComponent->SetMovementMode(EMovementMode::MOVE_Flying, 5);
-	RONCharacter->CapsuleComponent->SetCollisionResponseToAllChannels(ECollisionResponse::ECR_Ignore);
 }
 
 void Cheats::SurrenderAll(ETeam Team)
@@ -3648,9 +3929,67 @@ void Cheats::SurrenderAll(ETeam Team)
 	DX12::Log("[SurrenderAll] team=%d count=%d", (int)Team, Count);
 }
 
+namespace
+{
+	void SafeRestoreOfficialScorePod(const SavedOfficialScoreState* S, int* OutRestored)
+	{
+		if (OutRestored) *OutRestored = 0;
+		if (!S) return;
+		__try
+		{
+			int Restored = 0;
+			if (S->bSavedMgr && S->Mgr && !IsBadReadPtr(S->Mgr, sizeof(void*)) && S->Mgr->VTable && Utils::IsValidActor(S->Mgr))
+			{
+				S->Mgr->bIsOfficialScoring = S->OrigOfficial;
+				++Restored;
+			}
+			if (S->bSavedPC && S->PC && !IsBadReadPtr(S->PC, sizeof(void*)) && S->PC->VTable && Utils::IsValidActor(S->PC))
+			{
+				S->PC->bClientModded = S->OrigClientModded;
+				++Restored;
+			}
+			if (S->bSavedProfile && S->Profile && !IsBadReadPtr(S->Profile, sizeof(void*)) && S->Profile->VTable)
+			{
+				S->Profile->bIsModded = S->OrigProfileModded;
+				++Restored;
+			}
+			if (OutRestored) *OutRestored = Restored;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void RestoreOfficialScoreOnGameThread()
+	{
+		if (!g_OfficialScoreApplied &&
+			!g_SavedOfficialScore.bSavedMgr &&
+			!g_SavedOfficialScore.bSavedPC &&
+			!g_SavedOfficialScore.bSavedProfile)
+			return;
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (LiveWorld && LiveWorld == g_OfficialScoreBackupWorld)
+		{
+			int Restored = 0;
+			SafeRestoreOfficialScorePod(&g_SavedOfficialScore, &Restored);
+			if (Restored > 0)
+				DX12::Log("[UnloadRestore][OfficialScore] restored=%d", Restored);
+		}
+		g_SavedOfficialScore = SavedOfficialScoreState{};
+		g_OfficialScoreBackupWorld = nullptr;
+		g_OfficialScoreApplied = false;
+	}
+}
+
 void Cheats::UpdateOfficialScore()
 {
-	if (!CVars.ForceOfficialScore) return;
+	if (!CVars.ForceOfficialScore)
+	{
+		if (g_OfficialScoreApplied)
+			RestoreOfficialScoreOnGameThread();
+		return;
+	}
 
 	static uint64_t LastUpdateMs = 0;
 	const uint64_t NowMs = GetTickCount64();
@@ -3665,6 +4004,12 @@ void Cheats::UpdateOfficialScore()
 	static ULevel* LastLevel = nullptr;
 	static bool bStateInitialized = false;
 	static bool LastKnownOfficialState = false;
+
+	if (g_OfficialScoreBackupWorld != World)
+	{
+		g_SavedOfficialScore = SavedOfficialScoreState{};
+		g_OfficialScoreBackupWorld = World;
+	}
 
 	if (World->PersistentLevel != LastLevel)
 	{
@@ -3717,8 +4062,15 @@ void Cheats::UpdateOfficialScore()
 
 		if (!bCurrent)
 		{
+			if (!g_SavedOfficialScore.bSavedMgr)
+			{
+				g_SavedOfficialScore.Mgr = CachedManager;
+				g_SavedOfficialScore.bSavedMgr = true;
+				g_SavedOfficialScore.OrigOfficial = bCurrent;
+			}
 			CachedManager->bIsOfficialScoring = true;
 			LastKnownOfficialState = true;
+			g_OfficialScoreApplied = true;
 			printf("[OfficialScore] Forced bIsOfficialScoring = true\n");
 		}
 	}
@@ -3732,7 +4084,14 @@ void Cheats::UpdateOfficialScore()
 			AReadyOrNotPlayerController* RonPC = static_cast<AReadyOrNotPlayerController*>(PC);
 			if (RonPC->bClientModded)
 			{
+				if (!g_SavedOfficialScore.bSavedPC)
+				{
+					g_SavedOfficialScore.PC = RonPC;
+					g_SavedOfficialScore.bSavedPC = true;
+					g_SavedOfficialScore.OrigClientModded = RonPC->bClientModded;
+				}
 				RonPC->bClientModded = false;
+				g_OfficialScoreApplied = true;
 				printf("[OfficialScore] Un-modded Local PlayerController\n");
 			}
 		}
@@ -3755,7 +4114,14 @@ void Cheats::UpdateOfficialScore()
 
 		if (Profile && Profile->VTable && Profile->bIsModded)
 		{
+			if (!g_SavedOfficialScore.bSavedProfile)
+			{
+				g_SavedOfficialScore.Profile = Profile;
+				g_SavedOfficialScore.bSavedProfile = true;
+				g_SavedOfficialScore.OrigProfileModded = Profile->bIsModded;
+			}
 			Profile->bIsModded = false;
+			g_OfficialScoreApplied = true;
 			printf("[OfficialScore] Un-modded Commander Profile\n");
 		}
 	}
@@ -3767,6 +4133,7 @@ void Cheats::UpdateOfficialScore()
 		if (GI->ModdedLevelDataAssets.Num() > 0)
 		{
 			GI->ModdedLevelDataAssets.Clear();
+			g_OfficialScoreApplied = true;
 			printf("[OfficialScore] Cleared ModdedLevelDataAssets\n");
 		}
 	}
@@ -3774,15 +4141,19 @@ void Cheats::UpdateOfficialScore()
 
 namespace
 {
-	bool SafeDisableForceLowReadyVolume(AActor* Actor, bool* OutChanged = nullptr)
+	bool SafeDisableForceLowReadyVolume(AActor* Actor, bool* OutChanged = nullptr, bool* OutOrigInside = nullptr, bool* OutOrigAiming = nullptr)
 	{
 		if (OutChanged) *OutChanged = false;
+		if (OutOrigInside) *OutOrigInside = false;
+		if (OutOrigAiming) *OutOrigAiming = false;
 		if (!Actor || !IsValidInfoActor(Actor)) return false;
 		__try
 		{
 			if (Actor->IsA(AForceLowReadyVolume::StaticClass()))
 			{
 				AForceLowReadyVolume* Vol = static_cast<AForceLowReadyVolume*>(Actor);
+				if (OutOrigInside) *OutOrigInside = Vol->bForceLowReadyWhileInside;
+				if (OutOrigAiming) *OutOrigAiming = Vol->bForceLowReadyWhileAimingAt;
 				if (Vol->bForceLowReadyWhileInside || Vol->bForceLowReadyWhileAimingAt)
 				{
 					Vol->bForceLowReadyWhileInside = false;
@@ -3806,8 +4177,16 @@ namespace
 		bool bDisableEquipChanged,
 		int DisableEquipBefore,
 		int VolumeChangedCount,
-		int VolumeCount)
+		int VolumeCount,
+		ABaseMagazineWeapon** OutGun = nullptr,
+		bool* OutSavedSafe = nullptr,
+		bool* OutOrigHasSafe = nullptr,
+		EFireMode* OutOrigFireMode = nullptr)
 	{
+		if (OutGun) *OutGun = nullptr;
+		if (OutSavedSafe) *OutSavedSafe = false;
+		if (OutOrigHasSafe) *OutOrigHasSafe = false;
+		if (OutOrigFireMode) *OutOrigFireMode = EFireMode::FM_Single;
 		if (!LocalChar || !Utils::IsValidActor(LocalChar)) return;
 		__try
 		{
@@ -3853,7 +4232,6 @@ namespace
 
 					if (bWorldChanged)
 					{
-						g_LastServerLowReadyMs = GetTickCount64();
 						PlayerChar->Server_SetLowReady(false, false, false);
 						bSentServerLowReady = true;
 					}
@@ -3865,8 +4243,11 @@ namespace
 			bool bFireModeChanged = false;
 			if (Gun && !IsBadReadPtr(Gun, sizeof(void*)) && Gun->VTable)
 			{
-				FireModeBefore = (int)Gun->CurrentFireMode;
-				if (Gun->CurrentFireMode == EFireMode::FM_Safe)
+				if (OutGun) *OutGun = Gun;
+				const bool OrigHasSafe = Gun->bHasSafeMode;
+				const EFireMode OrigMode = Gun->CurrentFireMode;
+				FireModeBefore = (int)OrigMode;
+				if (OrigMode == EFireMode::FM_Safe)
 				{
 					if (Gun->FiremodeBeforeSafe != EFireMode::FM_Safe)
 						Gun->CurrentFireMode = Gun->FiremodeBeforeSafe;
@@ -3880,6 +4261,12 @@ namespace
 				{
 					Gun->bHasSafeMode = false;
 					bFireModeChanged = true;
+				}
+				if (bFireModeChanged)
+				{
+					if (OutSavedSafe) *OutSavedSafe = true;
+					if (OutOrigHasSafe) *OutOrigHasSafe = OrigHasSafe;
+					if (OutOrigFireMode) *OutOrigFireMode = OrigMode;
 				}
 			}
 
@@ -3905,16 +4292,35 @@ namespace
 		if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load())
 			return;
 
+		{
+			std::lock_guard<std::mutex> Lock(g_LobbyBackupMutex);
+			if (g_LobbyBackupWorld != LiveWorld)
+			{
+				g_SavedLowReadyVolumes.clear();
+				g_SavedDisableEquip = SavedDisableEquipState{};
+				g_LobbyBackupWorld = LiveWorld;
+			}
+		}
+
 		int VolumeCount = 0;
 		int VolumeChangedCount = 0;
 		const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
 		for (AActor* Actor : Actors)
 		{
 			bool bVolChanged = false;
-			if (SafeDisableForceLowReadyVolume(Actor, &bVolChanged))
+			bool bOrigInside = false;
+			bool bOrigAiming = false;
+			if (SafeDisableForceLowReadyVolume(Actor, &bVolChanged, &bOrigInside, &bOrigAiming))
 			{
 				++VolumeCount;
-				if (bVolChanged) ++VolumeChangedCount;
+				if (bVolChanged)
+				{
+					++VolumeChangedCount;
+					std::lock_guard<std::mutex> Lock(g_LobbyBackupMutex);
+					auto* Vol = static_cast<AForceLowReadyVolume*>(Actor);
+					if (g_SavedLowReadyVolumes.find(Vol) == g_SavedLowReadyVolumes.end())
+						g_SavedLowReadyVolumes.emplace(Vol, SavedLowReadyVolumeState{ bOrigInside, bOrigAiming });
+				}
 			}
 		}
 
@@ -3925,12 +4331,43 @@ namespace
 			DisableEquipBefore = (int)GVars.GameState->bDisableEquipment;
 			if (GVars.GameState->bDisableEquipment)
 			{
+				std::lock_guard<std::mutex> Lock(g_LobbyBackupMutex);
+				if (!g_SavedDisableEquip.bSaved)
+				{
+					g_SavedDisableEquip.GameState = GVars.GameState;
+					g_SavedDisableEquip.bSaved = true;
+					g_SavedDisableEquip.bOrig = true;
+				}
 				GVars.GameState->bDisableEquipment = false;
 				bDisableEquipChanged = true;
 			}
 		}
 
-		SafeUnlockAndResetLobbyChar(GVars.ReadyOrNotChar, bWorldChanged, bDisableEquipChanged, DisableEquipBefore, VolumeChangedCount, VolumeCount);
+		ABaseMagazineWeapon* Gun = nullptr;
+		bool bSavedSafe = false;
+		bool bOrigHasSafe = false;
+		EFireMode OrigFireMode = EFireMode::FM_Single;
+		SafeUnlockAndResetLobbyChar(
+			GVars.ReadyOrNotChar, bWorldChanged, bDisableEquipChanged, DisableEquipBefore,
+			VolumeChangedCount, VolumeCount, &Gun, &bSavedSafe, &bOrigHasSafe, &OrigFireMode);
+		if (bSavedSafe && Gun)
+		{
+			std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+			if (g_WeaponModBackupWorld != LiveWorld)
+			{
+				g_SavedWeaponMods.clear();
+				g_SavedCharRecoil.clear();
+				g_WeaponModBackupWorld = LiveWorld;
+			}
+			auto& S = g_SavedWeaponMods[Gun];
+			if (!S.bSavedSafeMode)
+			{
+				S.bSavedSafeMode = true;
+				S.OrigHasSafeMode = bOrigHasSafe;
+				S.OrigFireMode = OrigFireMode;
+			}
+		}
+		g_LobbyWeaponsApplied = true;
 	}
 
 	bool SafeReadAndPatchNonLethalWeapon(
@@ -4169,7 +4606,6 @@ namespace
 
 	std::mutex g_KindGunDmgMutex;
 	UClass* g_CachedKindGunDmgClass = nullptr;
-	bool g_CachedKindGunCausesHpDmg = true;
 	bool g_KindGunDmgScanned = false;
 
 	bool InspectStunDamageClassPod(
@@ -4238,9 +4674,8 @@ namespace
 		}
 	}
 
-	float ComputeKindGunHealthDamagePod(AReadyOrNotCharacter* Target, bool bCausesHpDmg)
+	float ComputeKindGunHealthDamagePod(AReadyOrNotCharacter* Target)
 	{
-		(void)bCausesHpDmg;
 		// Even with causeHp=0 stun classes (e.g. TaserDamage_C), Server_ApplyPointDamage still subtracts BaseDamage from server HP.
 		// Keep BaseDamage minimal (1.0f, or 0.01f near incapacitation threshold) so the Blueprint stun triggers without killing.
 		if (!Target)
@@ -4275,14 +4710,12 @@ void ResetKindGunClientDamageCache()
 {
 	std::lock_guard<std::mutex> Lock(g_KindGunDmgMutex);
 	g_CachedKindGunDmgClass = nullptr;
-	g_CachedKindGunCausesHpDmg = true;
 	g_KindGunDmgScanned = false;
 }
 
 TSubclassOf<UDamageType> Cheats::ResolveKindGunClientDamage(AReadyOrNotCharacter* Target, float* OutDamage)
 {
 	UClass* SelectedClass = nullptr;
-	bool bCausesHpDmg = true;
 
 	{
 		std::lock_guard<std::mutex> Lock(g_KindGunDmgMutex);
@@ -4379,7 +4812,6 @@ TSubclassOf<UDamageType> Cheats::ResolveKindGunClientDamage(AReadyOrNotCharacter
 			if (!Candidates.empty())
 			{
 				g_CachedKindGunDmgClass = Candidates[0].Cls;
-				g_CachedKindGunCausesHpDmg = Candidates[0].bCauseHpDmg;
 				DX12::Log("[KindGun][Client] selected dmgClass=%s stunType=%u auto=%d nonLethal=%d causeHp=%d ltl=%.1f",
 					Candidates[0].Name.c_str(), (unsigned)Candidates[0].StunType,
 					(int)Candidates[0].bAutoApply, (int)Candidates[0].bNonLethal,
@@ -4390,27 +4822,184 @@ TSubclassOf<UDamageType> Cheats::ResolveKindGunClientDamage(AReadyOrNotCharacter
 				g_CachedKindGunDmgClass = UFlashbangDamageType::StaticClass();
 				if (!g_CachedKindGunDmgClass)
 					g_CachedKindGunDmgClass = UBeanbagDamageType::StaticClass();
-				g_CachedKindGunCausesHpDmg = true;
 				DX12::Log("[KindGun][Client] fallback dmgClass=%s",
 					g_CachedKindGunDmgClass ? g_CachedKindGunDmgClass->GetName().c_str() : "null");
 			}
 		}
 
 		SelectedClass = g_CachedKindGunDmgClass;
-		bCausesHpDmg = g_CachedKindGunCausesHpDmg;
 	}
 
 	if (OutDamage)
-		*OutDamage = ComputeKindGunHealthDamagePod(Target, bCausesHpDmg);
+		*OutDamage = ComputeKindGunHealthDamagePod(Target);
 
 	if (!SelectedClass)
 		SelectedClass = UBeanbagDamageType::StaticClass();
 	return TSubclassOf<UDamageType>(SelectedClass);
 }
 
+namespace
+{
+	void SafeRestoreLowReadyVolumePod(AForceLowReadyVolume* Vol, bool bInside, bool bAimingAt, bool* OutOk)
+	{
+		if (OutOk) *OutOk = false;
+		if (!Vol) return;
+		__try
+		{
+			if (!Utils::IsValidActor(Vol)) return;
+			Vol->bForceLowReadyWhileInside = bInside;
+			Vol->bForceLowReadyWhileAimingAt = bAimingAt;
+			if (OutOk) *OutOk = true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void SafeRestoreDisableEquipPod(AReadyOrNotGameState* GS, bool bOrig, bool* OutOk)
+	{
+		if (OutOk) *OutOk = false;
+		if (!GS) return;
+		__try
+		{
+			if (!Utils::IsValidActor(GS)) return;
+			GS->bDisableEquipment = bOrig;
+			if (OutOk) *OutOk = true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void SafeRestoreWeaponSafeModePod(ABaseMagazineWeapon* Gun, bool bHasSafe, EFireMode OrigMode)
+	{
+		if (!Gun) return;
+		__try
+		{
+			if (!Utils::IsValidActor(Gun)) return;
+			Gun->bHasSafeMode = bHasSafe;
+			Gun->CurrentFireMode = OrigMode;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void RestoreLobbyWeaponsOnGameThread()
+	{
+		std::unordered_map<AForceLowReadyVolume*, SavedLowReadyVolumeState> VolsToRestore;
+		SavedDisableEquipState DisableEquipCopy{};
+		UWorld* BackupWorld = nullptr;
+		{
+			std::lock_guard<std::mutex> Lock(g_LobbyBackupMutex);
+			BackupWorld = g_LobbyBackupWorld;
+			VolsToRestore.swap(g_SavedLowReadyVolumes);
+			DisableEquipCopy = g_SavedDisableEquip;
+			g_SavedDisableEquip = SavedDisableEquipState{};
+			g_LobbyBackupWorld = nullptr;
+		}
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		int RestoredVols = 0;
+		bool bRestoredGS = false;
+		if (LiveWorld && LiveWorld == BackupWorld)
+		{
+			for (const auto& Pair : VolsToRestore)
+			{
+				bool bOk = false;
+				SafeRestoreLowReadyVolumePod(Pair.first, Pair.second.bInside, Pair.second.bAimingAt, &bOk);
+				if (bOk) ++RestoredVols;
+			}
+			if (DisableEquipCopy.bSaved && DisableEquipCopy.GameState)
+				SafeRestoreDisableEquipPod(DisableEquipCopy.GameState, DisableEquipCopy.bOrig, &bRestoredGS);
+		}
+
+		int RestoredWeapons = 0;
+		if (LiveWorld)
+		{
+			std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+			if (g_WeaponModBackupWorld == LiveWorld)
+			{
+				for (auto& Pair : g_SavedWeaponMods)
+				{
+					if (Pair.second.bSavedSafeMode)
+					{
+						SafeRestoreWeaponSafeModePod(Pair.first, Pair.second.OrigHasSafeMode, Pair.second.OrigFireMode);
+						Pair.second.bSavedSafeMode = false;
+						++RestoredWeapons;
+					}
+				}
+			}
+		}
+
+		g_LobbyWeaponsApplied = false;
+		if (RestoredVols > 0 || bRestoredGS || RestoredWeapons > 0)
+			DX12::Log("[UnloadRestore][LobbyWeapons] vols=%d gameState=%d weapons=%d", RestoredVols, (int)bRestoredGS, RestoredWeapons);
+	}
+
+	void RestoreNonLethalBulletsOnGameThread()
+	{
+		UWorld* LiveWorld = UWorld::GetWorld();
+		std::unordered_map<ABaseMagazineWeapon*, SavedNonLethalWeaponState> WeaponsToRestore;
+		std::unordered_map<AReadyOrNotCharacter*, SavedNonLethalNpcState> NpcsToRestore;
+		{
+			std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
+			if (!LiveWorld || g_NonLethalBackupWorld != LiveWorld)
+			{
+				g_SavedNonLethalWeapons.clear();
+				g_SavedNonLethalNpcs.clear();
+				g_NonLethalBackupWorld = nullptr;
+				return;
+			}
+			WeaponsToRestore.swap(g_SavedNonLethalWeapons);
+			NpcsToRestore.swap(g_SavedNonLethalNpcs);
+			g_NonLethalBackupWorld = nullptr;
+		}
+
+		for (const auto& Pair : WeaponsToRestore)
+			SafeRestoreNonLethalWeapon(Pair.first, &Pair.second);
+
+		for (const auto& Pair : NpcsToRestore)
+		{
+			const SavedNonLethalNpcState& S = Pair.second;
+			SafeRestoreNonLethalNPC(
+				Pair.first,
+				S.bEnableIncapacitation,
+				S.bHasHealth,
+				S.bGodMode,
+				S.bAppliedHealthBuffer,
+				S.OrigMaxResource,
+				S.OrigMaxResourceLimit,
+				S.HeadBones.empty() ? nullptr : S.HeadBones.data(),
+				static_cast<int32>(S.HeadBones.size()));
+		}
+
+		if (!WeaponsToRestore.empty() || !NpcsToRestore.empty())
+			DX12::Log("[UnloadRestore][NonLethal] weapons=%zu npcs=%zu", WeaponsToRestore.size(), NpcsToRestore.size());
+	}
+}
+
 void Cheats::UpdateLobbyWeapons()
 {
-	if (!CVars.LobbyWeapons || Utils::bIsLoading.load()) return;
+	if (Utils::bIsLoading.load()) return;
+
+	if (!CVars.LobbyWeapons)
+	{
+		if (g_LobbyWeaponsApplied)
+		{
+			bool bExpected = false;
+			if (g_LobbyWeaponsPending.compare_exchange_strong(bExpected, true, std::memory_order_acq_rel))
+			{
+				Cheats::EnqueueGameThreadAction([]()
+				{
+					g_LobbyWeaponsPending.store(false, std::memory_order_release);
+					if (!CVars.LobbyWeapons)
+						RestoreLobbyWeaponsOnGameThread();
+				});
+			}
+		}
+		return;
+	}
 
 	static UWorld* LastWorld = nullptr;
 	static uint64_t LastEnqueueMs = 0;
@@ -4583,34 +5172,7 @@ void Cheats::UpdateNonLethalBullets()
 			if (CVars.NonLethalBullets || CVars.KindGun)
 				return;
 
-			std::unordered_map<ABaseMagazineWeapon*, SavedNonLethalWeaponState> WeaponsToRestore;
-			std::unordered_map<AReadyOrNotCharacter*, SavedNonLethalNpcState> NpcsToRestore;
-			{
-				std::lock_guard<std::mutex> Lock(g_NonLethalBackupMutex);
-				if (g_NonLethalBackupWorld != LiveWorld)
-					return;
-				WeaponsToRestore.swap(g_SavedNonLethalWeapons);
-				NpcsToRestore.swap(g_SavedNonLethalNpcs);
-				g_NonLethalBackupWorld = nullptr;
-			}
-
-			for (const auto& Pair : WeaponsToRestore)
-				SafeRestoreNonLethalWeapon(Pair.first, &Pair.second);
-
-			for (const auto& Pair : NpcsToRestore)
-			{
-				const SavedNonLethalNpcState& S = Pair.second;
-				SafeRestoreNonLethalNPC(
-					Pair.first,
-					S.bEnableIncapacitation,
-					S.bHasHealth,
-					S.bGodMode,
-					S.bAppliedHealthBuffer,
-					S.OrigMaxResource,
-					S.OrigMaxResourceLimit,
-					S.HeadBones.empty() ? nullptr : S.HeadBones.data(),
-					static_cast<int32>(S.HeadBones.size()));
-			}
+			RestoreNonLethalBulletsOnGameThread();
 		}
 	});
 }
@@ -5004,6 +5566,7 @@ void Cheats::UpdateCustomPlayerName()
 		const int VoipRefreshed = SafeRefreshVoipWidgetsRaw(PS, WideDesired.c_str());
 		s_LastVoipPS = PS;
 		s_LastVoipName = DesiredName;
+		g_CustomNameApplied = CVars.CustomPlayerName;
 
 		wchar_t AfterBuf[256] = {};
 		std::string AfterUtf8 = CurrentNameUtf8;
@@ -5148,6 +5711,35 @@ namespace
 	}
 }
 
+namespace
+{
+	void RestoreCustomArmourSlotsOnGameThread()
+	{
+		std::unordered_map<ASWATArmour*, int32> ToRestore;
+		{
+			std::lock_guard<std::mutex> Lock(g_ArmourSlotsBackupMutex);
+			ToRestore.swap(g_SavedArmourSlots);
+		}
+
+		if (ToRestore.empty())
+			return;
+
+		std::vector<ASWATArmour*> Ptrs;
+		std::vector<int32> OrigSlots;
+		Ptrs.reserve(ToRestore.size());
+		OrigSlots.reserve(ToRestore.size());
+		for (const auto& Pair : ToRestore)
+		{
+			Ptrs.push_back(Pair.first);
+			OrigSlots.push_back(Pair.second);
+		}
+
+		const int Restored = SafeRestoreArmourSlotsRaw(
+			Ptrs.data(), OrigSlots.data(), static_cast<int32>(Ptrs.size()));
+		DX12::Log("[UnloadRestore][ArmourSlots] restored=%d", Restored);
+	}
+}
+
 void Cheats::UpdateCustomArmourSlots()
 {
 	if (Utils::bIsLoading.load())
@@ -5214,28 +5806,7 @@ void Cheats::UpdateCustomArmourSlots()
 		}
 		else
 		{
-			std::unordered_map<ASWATArmour*, int32> ToRestore;
-			{
-				std::lock_guard<std::mutex> Lock(g_ArmourSlotsBackupMutex);
-				ToRestore.swap(g_SavedArmourSlots);
-			}
-
-			if (!ToRestore.empty())
-			{
-				std::vector<ASWATArmour*> Ptrs;
-				std::vector<int32> OrigSlots;
-				Ptrs.reserve(ToRestore.size());
-				OrigSlots.reserve(ToRestore.size());
-				for (const auto& Pair : ToRestore)
-				{
-					Ptrs.push_back(Pair.first);
-					OrigSlots.push_back(Pair.second);
-				}
-
-				const int Restored = SafeRestoreArmourSlotsRaw(
-					Ptrs.data(), OrigSlots.data(), static_cast<int32>(Ptrs.size()));
-				DX12::Log("[ArmourSlots] restored=%d", Restored);
-			}
+			RestoreCustomArmourSlotsOnGameThread();
 		}
 	});
 }
@@ -5273,15 +5844,9 @@ namespace
 	bool SafeReadManagerEnabledMaskRaw(
 		AScoringManager* Mgr,
 		UScoringComponent* Comp,
-		uint64_t* OutMask,
-		int32* OutBonusCount,
-		bool* OutNeedsPatch,
-		bool* OutHasPenalty)
+		uint64_t* OutMask)
 	{
 		if (OutMask) *OutMask = 0;
-		if (OutBonusCount) *OutBonusCount = 0;
-		if (OutNeedsPatch) *OutNeedsPatch = false;
-		if (OutHasPenalty) *OutHasPenalty = false;
 		if (!Mgr || !Comp)
 			return false;
 
@@ -5295,8 +5860,6 @@ namespace
 			bool bFound = false;
 			uint64_t Mask = 0;
 			int32 TotalBonuses = 0;
-			bool bNeedsPatch = false;
-			bool bHasPenalty = false;
 
 			for (int32 g = 0; g < GroupCount; ++g)
 			{
@@ -5319,32 +5882,13 @@ namespace
 							const FScoreBonus& Bonus = Bonuses[b];
 							if (TotalBonuses < 64 && Bonus.bEnabled)
 								Mask |= (1ULL << TotalBonuses);
-							if (Bonus.bEnabled && !Bonus.bGiven)
-								bNeedsPatch = true;
 							++TotalBonuses;
-						}
-					}
-
-					const TArray<FScorePenalty>& Penalties = Data.Penalties;
-					const int32 PenaltyCount = Penalties.Num();
-					if (PenaltyCount > 0 && PenaltyCount <= 256)
-					{
-						for (int32 p = 0; p < PenaltyCount; ++p)
-						{
-							if (Penalties[p].bGiven)
-							{
-								bHasPenalty = true;
-								bNeedsPatch = true;
-							}
 						}
 					}
 				}
 			}
 
 			if (OutMask) *OutMask = Mask;
-			if (OutBonusCount) *OutBonusCount = TotalBonuses;
-			if (OutNeedsPatch) *OutNeedsPatch = bNeedsPatch;
-			if (OutHasPenalty) *OutHasPenalty = bHasPenalty;
 			return bFound;
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
@@ -5705,10 +6249,7 @@ void Cheats::UpdateFullScoreOnKill()
 			if (!bNeutralized)
 			{
 				uint64_t LiveMask = 0;
-				int32 BonusCount = 0;
-				bool bNeedsPatch = false;
-				bool bHasPenalty = false;
-				if (SafeReadManagerEnabledMaskRaw(ScoringMgr, Comp, &LiveMask, &BonusCount, &bNeedsPatch, &bHasPenalty) && LiveMask != 0)
+				if (SafeReadManagerEnabledMaskRaw(ScoringMgr, Comp, &LiveMask) && LiveMask != 0)
 				{
 					std::lock_guard<std::mutex> Lock(g_FullScoreOnKillMutex);
 					g_SavedSuspectScoreMasks[Comp] = LiveMask;
@@ -5750,4 +6291,428 @@ void Cheats::UpdateFullScoreOnKill()
 			}
 		}
 	});
+}
+
+namespace
+{
+	void SafeRestoreWeaponModPod(
+		ABaseMagazineWeapon* Gun,
+		const SavedWeaponModState* S,
+		const EFireMode* FireModes,
+		int32 FireModeCount,
+		const FRotator* RecoilPat,
+		int32 RecoilPatCount,
+		bool* OutOk)
+	{
+		if (OutOk) *OutOk = false;
+		if (!Gun || !S) return;
+		__try
+		{
+			if (!Utils::IsValidActor(Gun)) return;
+
+			if (S->bSavedInfAmmo)
+				Gun->bInfiniteAmmo = S->OrigInfiniteAmmo;
+
+			if (S->bSavedSafeMode)
+			{
+				Gun->bHasSafeMode = S->OrigHasSafeMode;
+				Gun->CurrentFireMode = S->OrigFireMode;
+			}
+
+			if (S->bSavedPenetrate)
+			{
+				Gun->CurrentAmmoType.PenetrationDistance = S->OrigAmmoPenDist;
+				Gun->CurrentAmmoType.PenetrationLevel = S->OrigAmmoPenLevel;
+				Gun->PenetrationDistance = S->OrigWeaponPenDist;
+			}
+
+			if (S->bSavedAutoFire)
+			{
+				Gun->AvailableFireModes.Clear();
+				if (FireModes && FireModeCount > 0)
+				{
+					for (int32 i = 0; i < FireModeCount; ++i)
+						Gun->AvailableFireModes.Add(FireModes[i]);
+				}
+			}
+
+			if (S->bSavedInstaKill)
+			{
+				Gun->CurrentAmmoType.DismembermentDamage = S->OrigAmmoDismemberment;
+				Gun->CurrentAmmoType.Damage = S->OrigAmmoDamage;
+				Gun->CurrentAmmoType.DurabilityDamage = S->OrigAmmoDurability;
+			}
+
+			if (S->bSavedFireRate)
+				Gun->FireRate = S->OrigFireRate;
+
+			if (S->bSavedSpread)
+			{
+				Gun->SpreadPattern = S->OrigSpreadPattern;
+				Gun->PendingSpread = S->OrigPendingSpread;
+				Gun->SpreadReturnRate = S->OrigSpreadReturnRate;
+				Gun->FirstShotSpread = S->OrigFirstShotSpread;
+				Gun->VelocitySpreadMultiplier = S->OrigVelocitySpreadMultiplier;
+				Gun->VelocityRecoilMultiplier = S->OrigVelocityRecoilMultiplier_Spread;
+				Gun->ADSSpreadMultiplier = S->OrigADSSpreadMultiplier;
+				Gun->bIgnoreAmmoTypeSpread = S->OrigIgnoreAmmoTypeSpread;
+			}
+
+			if (S->bSavedRecoil)
+			{
+				Gun->RecoilMultiplierPitch = S->OrigRecoilMultiplierPitch;
+				Gun->RecoilMultiplierYaw = S->OrigRecoilMultiplierYaw;
+				Gun->FirstShotRecoil = S->OrigFirstShotRecoil;
+				Gun->RecoilFireStrength = S->OrigRecoilFireStrength;
+				Gun->RecoilFireStrengthFirst = S->OrigRecoilFireStrengthFirst;
+				Gun->RecoilAngleStrength = S->OrigRecoilAngleStrength;
+				Gun->RecoilRandomness = S->OrigRecoilRandomness;
+				Gun->RecoilFireADSModifier = S->OrigRecoilFireADSModifier;
+				Gun->RecoilAngleADSModifier = S->OrigRecoilAngleADSModifier;
+				Gun->RecoilBuildupADSModifier = S->OrigRecoilBuildupADSModifier;
+				Gun->RecoilHasBuildup = S->OrigRecoilHasBuildup;
+				Gun->RecoilBuildupDampStrength = S->OrigRecoilBuildupDampStrength;
+				Gun->Wobble = S->OrigWobble;
+				Gun->FirstShotResetTime = S->OrigFirstShotResetTime;
+				Gun->RecoilPattern.Clear();
+				if (RecoilPat && RecoilPatCount > 0)
+				{
+					for (int32 i = 0; i < RecoilPatCount; ++i)
+						Gun->RecoilPattern.Add(RecoilPat[i]);
+				}
+				Gun->RecoilPositionBuildup = S->OrigRecoilPositionBuildup;
+				Gun->RecoilRotationBuildup = S->OrigRecoilRotationBuildup;
+				Gun->VelocityRecoilMultiplier = S->OrigVelocityRecoilMultiplier;
+				Gun->ADSRecoilMultiplier = S->OrigADSRecoilMultiplier;
+				Gun->FireCameraShake = S->OrigFireCameraShake;
+				Gun->FireCameraShakeInst = S->OrigFireCameraShakeInst;
+				Gun->Reload_CameraShake = S->OrigReloadCameraShake;
+				Gun->ReloadEmpty_CameraShake = S->OrigReloadEmptyCameraShake;
+				Gun->ProcRecoil_Trans = S->OrigProcRecoilTrans;
+				Gun->ProcRecoil_Rot = S->OrigProcRecoilRot;
+				Gun->ProcRecoil_Trans_Buildup = S->OrigProcRecoilTransBuildup;
+				Gun->ProcRecoil_Rot_Buildup = S->OrigProcRecoilRotBuildup;
+				Gun->bCalculateProcRecoil = S->OrigCalculateProcRecoil;
+				Gun->CurrentHighTimer = S->OrigCurrentHighTimer;
+				Gun->FireHighTimer = S->OrigFireHighTimer;
+				Gun->RecoilFireTime = S->OrigRecoilFireTime;
+				Gun->RecoilReturnRate = S->OrigRecoilReturnRate;
+				Gun->RecoilReturnInterpSpeed = S->OrigRecoilReturnInterpSpeed;
+				Gun->RecoilReturnPercentage = S->OrigRecoilReturnPercentage;
+				Gun->RecoilDampStrength = S->OrigRecoilDampStrength;
+				Gun->bUseFireLoopAnims = S->OrigUseFireLoopAnims;
+			}
+
+			if (OutOk) *OutOk = true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void SafeRestoreCharRecoilPod(APlayerCharacter* Char, const SavedCharRecoilState* S, bool* OutOk)
+	{
+		if (OutOk) *OutOk = false;
+		if (!Char || !S) return;
+		__try
+		{
+			if (!Utils::IsValidActor(Char)) return;
+			Char->WeaponBobRot = S->WeaponBobRot;
+			Char->WeaponBobTrans = S->WeaponBobTrans;
+			Char->CameraBobRot = S->CameraBobRot;
+			Char->CameraBobTrans = S->CameraBobTrans;
+			Char->MeshspaceRecoilMovementMultiplier = S->MeshspaceRecoilMovementMultiplier;
+			Char->RecoilSpeed = S->RecoilSpeed;
+			if (OutOk) *OutOk = true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void RestoreWeaponModsOnGameThread()
+	{
+		std::unordered_map<ABaseMagazineWeapon*, SavedWeaponModState> WeaponsToRestore;
+		std::unordered_map<APlayerCharacter*, SavedCharRecoilState> CharsToRestore;
+		UWorld* BackupWorld = nullptr;
+		{
+			std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+			BackupWorld = g_WeaponModBackupWorld;
+			WeaponsToRestore.swap(g_SavedWeaponMods);
+			CharsToRestore.swap(g_SavedCharRecoil);
+			g_WeaponModBackupWorld = nullptr;
+		}
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != BackupWorld)
+			return;
+
+		int RestoredWeapons = 0;
+		for (const auto& Pair : WeaponsToRestore)
+		{
+			bool bOk = false;
+			const SavedWeaponModState& S = Pair.second;
+			SafeRestoreWeaponModPod(
+				Pair.first,
+				&S,
+				S.OrigAvailableFireModes.empty() ? nullptr : S.OrigAvailableFireModes.data(),
+				static_cast<int32>(S.OrigAvailableFireModes.size()),
+				S.OrigRecoilPattern.empty() ? nullptr : S.OrigRecoilPattern.data(),
+				static_cast<int32>(S.OrigRecoilPattern.size()),
+				&bOk);
+			if (bOk) ++RestoredWeapons;
+		}
+
+		int RestoredChars = 0;
+		for (const auto& Pair : CharsToRestore)
+		{
+			bool bOk = false;
+			SafeRestoreCharRecoilPod(Pair.first, &Pair.second, &bOk);
+			if (bOk) ++RestoredChars;
+		}
+
+		if (RestoredWeapons > 0 || RestoredChars > 0)
+			DX12::Log("[UnloadRestore][WeaponMods] weapons=%d chars=%d", RestoredWeapons, RestoredChars);
+	}
+
+	void RestoreInFlightEvidenceLocksOnGameThread()
+	{
+		std::vector<ClientInFlightEvidence> ToEnd;
+		{
+			std::lock_guard<std::mutex> Lock(g_PendingEvidenceMutex);
+			ToEnd = g_ClientInFlightEvidence;
+			if (g_ActiveClientEvidence && g_ActiveClientInteractComp)
+				ToEnd.push_back({ g_ActiveClientEvidence, g_ActiveClientInteractComp, g_ActiveClientEvidenceStartMs });
+			g_ClientInFlightEvidence.clear();
+			g_ActiveClientEvidence = nullptr;
+			g_ActiveClientInteractComp = nullptr;
+			g_ActiveClientEvidenceStartMs = 0;
+		}
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != GVars.World || !GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+			return;
+
+		if (!ToEnd.empty())
+		{
+			for (const auto& Entry : ToEnd)
+			{
+				if (Entry.Weapon && Entry.Comp)
+					SafeClientEndInteractEvidence(GVars.ReadyOrNotChar, Entry.Weapon, Entry.Comp);
+			}
+			SafeUnlockClientEvidenceControls(GVars.ReadyOrNotChar);
+			DX12::Log("[UnloadRestore][Evidence] unlocked controls, ended=%zu", ToEnd.size());
+		}
+	}
+
+	void RestoreThirdPersonOnGameThread()
+	{
+		if (!g_ThirdPersonActive)
+			return;
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (LiveWorld && LiveWorld == GVars.World && GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar) && GVars.PlayerController)
+		{
+			static const FName FreeCamName = UKismetStringLibrary::Conv_StringToName(L"FreeCam");
+			static const FName DefaultCamName = UKismetStringLibrary::Conv_StringToName(L"Default");
+			SafeUpdateThirdPersonRaw(GVars.ReadyOrNotChar, GVars.PlayerController, false, CVars.ThirdPersonDistance, FreeCamName, DefaultCamName);
+			DX12::Log("[UnloadRestore][ThirdPerson] restored");
+		}
+		g_ThirdPersonActive = false;
+		g_SavedFreeCamParams = false;
+		g_ThirdPersonSavedChar = nullptr;
+	}
+
+	void RestoreSpinBotOnGameThread()
+	{
+		if (!g_SpinBotFlagsSaved && !g_SpinBotMeshRotSaved)
+			return;
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (LiveWorld && LiveWorld == GVars.World && GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			SafeUpdateSpinBotRaw(GVars.ReadyOrNotChar, GVars.PlayerController, false, CVars.SpinBotSpeed, GetTickCount64());
+			DX12::Log("[UnloadRestore][SpinBot] restored");
+		}
+		g_SpinBotFlagsSaved = false;
+		g_SpinBotMeshRotSaved = false;
+		g_SpinBotSavedChar = nullptr;
+	}
+
+	void RestoreAutoHealOnGameThread()
+	{
+		if (!g_AutoHealUnlimitedApplied)
+			return;
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (LiveWorld && LiveWorld == GVars.World && GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			const bool bAuth = (GVars.PlayerController && GVars.PlayerController->HasAuthority());
+			int32 RpcCount = 0;
+			uint8 Status = 0;
+			float Hp = 0.0f;
+			float MaxHp = 0.0f;
+			int32 Unlim = 0;
+			SafeAutoHealTickRaw(GVars.ReadyOrNotChar, false, bAuth, GetTickCount64(), 0, &RpcCount, &Status, &Hp, &MaxHp, &Unlim);
+			DX12::Log("[UnloadRestore][AutoHeal] rpcs=%d", RpcCount);
+		}
+		g_AutoHealUnlimitedApplied = false;
+		g_AutoHealSavedComp = nullptr;
+	}
+
+	void RestoreInfAmmoOnGameThread()
+	{
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != GVars.World || !GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			g_InfAmmoInventoryModified = false;
+			return;
+		}
+
+		if (g_InfAmmoInventoryModified)
+		{
+			int32 Updated = 0;
+			SafeSyncInventoryResourcesRaw(GVars.ReadyOrNotChar, false, &Updated);
+			g_InfAmmoInventoryModified = false;
+			if (Updated > 0)
+				DX12::Log("[UnloadRestore][InfAmmo] restoredInventoryItems=%d", Updated);
+		}
+
+		if (GVars.PlayerController && GVars.PlayerController->HasAuthority())
+		{
+			ABaseMagazineWeapon* Gun = GVars.ReadyOrNotChar->GetEquippedWeapon();
+			if (Gun && Utils::IsValidActor(Gun) && Gun->bInfiniteAmmo)
+			{
+				bool bHadSaved = false;
+				{
+					std::lock_guard<std::mutex> Lock(g_WeaponModBackupMutex);
+					auto It = g_SavedWeaponMods.find(Gun);
+					if (It != g_SavedWeaponMods.end() && It->second.bSavedInfAmmo)
+						bHadSaved = true;
+				}
+				if (!bHadSaved)
+					Gun->bInfiniteAmmo = false;
+			}
+		}
+	}
+
+	void RestoreSpeedOnGameThread()
+	{
+		if (!g_SpeedModified)
+			return;
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (LiveWorld && LiveWorld == GVars.World && GVars.PlayerController &&
+			GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar))
+		{
+			auto* PlayerChar = static_cast<APlayerCharacter*>(GVars.ReadyOrNotChar);
+			if (GVars.PlayerController->HasAuthority())
+				PlayerChar->Server_SetWalkSpeed(240.0f, 240.0f);
+			else
+				PlayerChar->Client_SetWalkSpeed(240.0f, 240.0f);
+			DX12::Log("[UnloadRestore][Speed] restored 240.0");
+		}
+		g_SpeedModified = false;
+	}
+
+	void RestoreFovOnGameThread()
+	{
+		if (!g_FovModified)
+			return;
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (LiveWorld && LiveWorld == GVars.World && GVars.PlayerController && Utils::IsValidActor(GVars.PlayerController))
+		{
+			GVars.PlayerController->FOV(0.0f);
+			DX12::Log("[UnloadRestore][FOV] restored default (0.0)");
+		}
+		g_FovModified = false;
+	}
+
+	void RestoreCustomPlayerNameOnGameThread()
+	{
+		std::string OrigName;
+		bool bShouldRestore = false;
+		{
+			std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
+			bShouldRestore = g_CustomNameApplied || CVars.CustomPlayerName;
+			OrigName = g_OriginalPlayerName;
+		}
+		if (!bShouldRestore || OrigName.empty())
+		{
+			g_CustomNameApplied = false;
+			return;
+		}
+
+		UWorld* LiveWorld = UWorld::GetWorld();
+		if (!LiveWorld || LiveWorld != GVars.World || !GVars.PlayerController || !IsValidInfoActor(GVars.PlayerController))
+		{
+			g_CustomNameApplied = false;
+			return;
+		}
+
+		APlayerState* PS = GVars.PlayerController->PlayerState;
+		if (!PS || !IsValidInfoActor(PS))
+		{
+			g_CustomNameApplied = false;
+			return;
+		}
+
+		const std::wstring WideOrig = UtfN::StringToWString(OrigName);
+		if (!WideOrig.empty())
+		{
+			int bHasAuth = 0, bHasGM = 0, bSkipped = 0;
+			if (SafeApplyPlayerNameRaw(LiveWorld, GVars.PlayerController, PS, WideOrig.c_str(), &bHasAuth, &bHasGM, &bSkipped))
+			{
+				const int Voip = SafeRefreshVoipWidgetsRaw(PS, WideOrig.c_str());
+				DX12::Log("[UnloadRestore][CustomID] restored='%s' auth=%d voip=%d", OrigName.c_str(), bHasAuth, Voip);
+			}
+		}
+		g_CustomNameApplied = false;
+	}
+}
+
+void Cheats::RestoreAllGameChangesOnGameThread()
+{
+	DX12::Log("[UnloadRestore] start");
+
+	// Temporarily mark feature toggles false so restore helpers never re-apply edits.
+	CVars.BulletTime = false;
+	CVars.ThirdPerson = false;
+	CVars.SpinBot = false;
+	CVars.AutoHeal = false;
+	CVars.InfAmmo = false;
+	CVars.AutoReload = false;
+	CVars.SpeedEnabled = false;
+	CVars.NonLethalBullets = false;
+	CVars.KindGun = false;
+	CVars.LobbyWeapons = false;
+	CVars.ForceOfficialScore = false;
+	CVars.CustomArmourSlots = false;
+	CVars.FullScoreOnKill = false;
+	CVars.ESP = false;
+	CVars.Aimbot = false;
+	CVars.SilentAim = false;
+	CVars.TriggerBot = false;
+	CVars.Reticle = false;
+	CVars.InstantTool = false;
+	CVars.InstantArrest = false;
+	CVars.NetworkStabilizer = false;
+
+	RestoreInFlightEvidenceLocksOnGameThread();
+	Cheats::RestoreBulletTimeOnGameThread();
+	RestoreThirdPersonOnGameThread();
+	RestoreSpinBotOnGameThread();
+	Cheats::RestoreGodModeOnGameThread();
+	RestoreAutoHealOnGameThread();
+	RestoreInfAmmoOnGameThread();
+	RestoreSpeedOnGameThread();
+	RestoreFovOnGameThread();
+	RestoreNonLethalBulletsOnGameThread();
+	RestoreWeaponModsOnGameThread();
+	RestoreLobbyWeaponsOnGameThread();
+	RestoreOfficialScoreOnGameThread();
+	RestoreCustomPlayerNameOnGameThread();
+	RestoreCustomArmourSlotsOnGameThread();
+	Cheats::RestoreEspModifications();
+	Cheats::RestoreNetworkStabilizerNow();
+	Cheats::ShutdownEosP2P();
+	Cheats::ClearPendingWorldQueues();
+
+	DX12::Log("[UnloadRestore] complete");
 }

@@ -16,7 +16,6 @@ struct Engine
 
 struct Hooks
 {
-	static void** vTable;
 	static bool HookProcessEvent();
 	static bool HookLobbyFiringRange();
 	static bool HookSteamPersonaName();

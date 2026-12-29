@@ -7,7 +7,6 @@
 int Frames = 0;
 bool SettingsLoaded = false;
 
-std::atomic<HMODULE> g_hModule{ nullptr };
 std::atomic<int> g_ProcessEventCount{ 0 };
 std::atomic<bool> Cleaning{ false };
 
@@ -23,7 +22,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
 		break;
 	}
 	case DLL_PROCESS_DETACH:
-		Cleaning.store(true);
+		g_Unloading.store(true, std::memory_order_release);
+		Cleaning.store(true, std::memory_order_release);
 		break;
 	}
 

@@ -8,7 +8,9 @@ inline std::atomic<bool> g_OverlayPausedForWorldGrace{ false };
 inline std::atomic<bool> g_CanDrawReticle{ false };
 inline std::atomic<int32> g_ReceiveDrawHUDNameIdx{ 0 };
 inline std::atomic<bool> g_HasPendingGameThreadActions{ false };
+inline std::atomic<bool> g_Unloading{ false };
 inline std::atomic<bool> g_TeardownPending{ false };
+inline std::atomic<bool> g_TeardownDone{ false };
 inline std::atomic<bool> g_HasPendingEvidence{ false };
 inline std::atomic<bool> g_HasPendingArrests{ false };
 inline std::atomic<bool> g_HasPendingReports{ false };
@@ -24,7 +26,6 @@ inline float GetMonotonicTimeSeconds()
 struct BulletTracer {
 	std::vector<FVector> Points;
 	float CreationTime;
-	int32 Seed;    // Used to match hits from Server_HitscanHit
 	bool bClosed;  // Whether we've already reached MaxPoints or finished
 };
 
@@ -131,14 +132,12 @@ struct CVarsstruct
 	float Speed = 1;
 	bool SpeedEnabled = false;
 	bool SilentAim = false;
-	bool NoClip = false;
 	bool Reticle = false;
 	bool TriggerBot = false;
 	bool RenderOptions = false;
 	float FOV = 120.0f;
 	bool ListPlayers = false;
 	bool ShootFromReticle = false;
-	bool SaveDebugToFile = false;
 	bool BulletTime = false;
 	bool ForceOfficialScore = false;
 	bool LobbyWeapons = false;
@@ -240,7 +239,6 @@ inline constexpr float kKindGunHealthBuffer = 2000.0f;
 #include "Utils/Localization.h"
 
 struct MiscSettingsStruct {
-	bool Reticle = false;
 	ImVec4 ReticleColor = ImVec4(0.0f, 1.0f, 0.0f, 1.0f);
 	float ReticleSize = 5.0f;
 	ImVec2 ReticlePosition = ImVec2(0.0f, 0.0f);
@@ -253,12 +251,6 @@ struct MiscSettingsStruct {
 	bool ShouldSaveCVars = true;
 	Language CurrentLanguage = Language::English;
 } inline MiscSettings;
-
-struct Settingsstruct
-{
-	bool ShouldSave = true;
-	bool ShouldLoad = true;
-} inline Settings;
 
 struct TextVarsstruct
 {
@@ -273,6 +265,7 @@ struct TextVarsstruct
 struct Cheats
 {
 	static void ToggleGodMode();
+	static void RestoreGodModeOnGameThread();
 	static void HealAndRestorePlayer();
 	static void UpdateAutoHeal();
 	static void UpdateInstantTool();
@@ -291,15 +284,18 @@ struct Cheats
 	static void InstaKill();
 	static void RenderESP();
 	static void CaptureESPOnGameThread();
+	static void RestoreEspModifications();
 	static void ClearEspSnapshot();
 	static void SetAimbotSnapLineTarget(bool bHasTarget, const FVector& WorldPos);
-	static void EnsureDrawHUDNameCached();
 	static void EnqueueGameThreadAction(std::function<void()> Action);
 	static void FlushGameThreadActions();
 	static void TickPendingEvidence();
 	static void TickPendingArrests();
 	static void TickPendingReports();
 	static void ClearPendingWorldQueues();
+	static void RestoreBulletTimeOnGameThread();
+	static void RestoreAllGameChangesOnGameThread();
+	static void RestoreExternalNetworkStateOnFallback();
 	static void UpdateOfficialScore();
 	static void UpdateLobbyWeapons();
 	static void UpdateNonLethalBullets();
@@ -337,12 +333,8 @@ struct Cheats
 	static void TriggerBot();
 	static void RenderEnabledOptions();
 	static void ChangeFOV();
-	static void Lean();
 	static void UnlockDoors();
 	static void AutoWin();
 	static void ListPlayers();
-	static void ChangeGameRenderSettings();
-	static void NoClipToggle();
-	static void GoTo(FVector Location);
 	static void SurrenderAll(ETeam Team); // Surrender all of a specific team
 };

@@ -522,38 +522,6 @@ namespace
 		}
 	}
 
-	bool SafeCopySpeechNameRaw(AReadyOrNotCharacter* Char, char* OutBuf, int32 MaxLen)
-	{
-		if (!OutBuf || MaxLen <= 1)
-			return false;
-		OutBuf[0] = '\0';
-		if (!Char || IsBadReadPtr(Char, sizeof(void*)) || !Char->VTable)
-			return false;
-
-		__try
-		{
-			const int32 Len = Char->SpeechCharacterName.Num();
-			if (Len <= 1 || Len > 256)
-				return false;
-			int32 WriteIdx = 0;
-			for (int32 i = 0; i < Len - 1 && WriteIdx < MaxLen - 1; ++i)
-			{
-				const wchar_t Ch = Char->SpeechCharacterName[i];
-				if (Ch == 0)
-					break;
-				if (Ch >= 32 && Ch < 127)
-					OutBuf[WriteIdx++] = static_cast<char>(Ch);
-			}
-			OutBuf[WriteIdx] = '\0';
-			return WriteIdx > 0;
-		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			OutBuf[0] = '\0';
-			return false;
-		}
-	}
-
 	void SafeReadObjectiveTagAndActorRaw(AObjective* Obj, bool* OutIsNeut, bool* OutIsRescue, FName* OutTag, AActor** OutActor)
 	{
 		if (OutIsNeut) *OutIsNeut = false;
@@ -1023,11 +991,6 @@ std::vector<AActor*> Utils::GetActorsSnapshot()
     return Snapshot;
 }
 
-std::vector<AActor*> Utils::GetAllActors()
-{
-    return GetActorsSnapshot();
-}
-
 void Utils::PrintActors(const char* Exclude)
 {
     if (!GVars.World || !GVars.World->VTable) return;
@@ -1039,32 +1002,6 @@ void Utils::PrintActors(const char* Exclude)
 
 		printf("Actor: %s - Class: %s\n", Actor->GetName().c_str(), Actor->Class->Name.ToString().c_str());
 	}
-}
-
-FRotator Utils::VectorToRotation(const FVector& Vec)
-{
-    FRotator Rot;
-    Rot.Yaw = std::atan2(Vec.Y, Vec.X) * (180.0 / std::numbers::pi);
-    Rot.Pitch = std::atan2(Vec.Z, std::sqrt(Vec.X * Vec.X + Vec.Y * Vec.Y)) * (180.0 / std::numbers::pi);
-    Rot.Roll = 0.0;
-    return Rot;
-}
-
-FVector Utils::FRotatorToVector(const FRotator& Rot)
-{
-    double PitchRad = Rot.Pitch * (std::numbers::pi / 180.0);
-    double YawRad = Rot.Yaw * (std::numbers::pi / 180.0);
-
-    double CP = cos(PitchRad);
-    double SP = sin(PitchRad);
-    double CY = cos(YawRad);
-    double SY = sin(YawRad);
-
-    return FVector(
-        CP * CY,   // X
-        CP * SY,   // Y
-        SP         // Z
-    ).GetNormalized(); // normalize just in case
 }
 
 PlayerCheatData& Utils::GetPlayerCheats(APlayerCharacter* Player)
@@ -1082,34 +1019,6 @@ bool Utils::IsValidActor(AActor* Actor)
     return true;
 }
 
-
-float Utils::GetFOVFromScreenCoords(const ImVec2& ScreenLocation)
-{
-    ImVec2 ScreenCenter(GVars.ScreenSize.x / 2.0f, GVars.ScreenSize.y / 2.0f);
-
-    float DeltaX = ScreenLocation.x - ScreenCenter.x;
-    float DeltaY = ScreenLocation.y - ScreenCenter.y;
-
-    return std::sqrt(DeltaX * DeltaX + DeltaY * DeltaY);
-}
-
-ImVec2 Utils::FVector2DToImVec2(FVector2D Vector)
-{
-	return ImVec2((float)Vector.X, (float)Vector.Y);
-}
-
-FRotator Utils::GetRotationToTarget(const FVector& Start, const FVector& Target)
-{
-    FVector Delta = Target - Start;
-    Delta.Normalize(); // Important for safe calculations
-
-    FRotator Rotation;
-    Rotation.Pitch = std::atan2(Delta.Z, std::sqrt(Delta.X * Delta.X + Delta.Y * Delta.Y)) * (180.0f / std::numbers::pi);
-    Rotation.Yaw = std::atan2(Delta.Y, Delta.X) * (180.0f / std::numbers::pi);
-    Rotation.Roll = 0.0f;
-
-    return Rotation;
-}
 
 FVector2D Utils::ImVec2ToFVector2D(ImVec2 Vector)
 {
@@ -1203,7 +1112,7 @@ AActor* Utils::GetBestTarget(APlayerController* ViewPoint, bool TargetCivs, bool
             IgnoreActors.Add(GVars.ReadyOrNotChar);
 
             FHitResult HitResult;
-            bool bHit = UKismetSystemLibrary::LineTraceSingle(
+            UKismetSystemLibrary::LineTraceSingle(
                 GVars.World,
                 CameraLocation,
                 BoneLocation,
@@ -1255,18 +1164,6 @@ void Utils::DrawFOV(float MaxFOV, float Thickness = 1.0f)
     ImGui::GetBackgroundDrawList()->AddCircle(ImVec2(Center.X, Center.Y), RadiusPixels, IM_COL32(255, 0, 0, 255), 64, Thickness);
 }
 
-void Utils::DrawSnapLine(FVector TargetPos, float Thickness = 2.0f)
-{
-    FVector2D ScreenPos;
-
-    if (!GVars.PlayerController->ProjectWorldLocationToScreen(TargetPos, &ScreenPos, true))
-        return;
-
-    ImGui::GetBackgroundDrawList()->AddLine(ImVec2(GVars.ScreenSize.x / 2.0f, GVars.ScreenSize.y / 2.0f), ImVec2((float)ScreenPos.X, (float)ScreenPos.Y), IM_COL32(255, 255, 255, 255), Thickness);
-    ImGui::GetBackgroundDrawList()->AddCircleFilled(ImVec2((float)ScreenPos.X, (float)ScreenPos.Y), 2.0f, IM_COL32(0, 255, 0, 255));
-
-}
-
 void Utils::Error(std::string msg)
 {
     printf("[Error] %s\n", msg.c_str());
@@ -1281,7 +1178,6 @@ void Utils::ClearObjectivesCache()
     g_CachedDataTableActors.clear();
     g_CachedInferredActors.clear();
     g_CachedObjectiveHints.clear();
-    CachedSuspectTagNames.clear();
     g_LastObjectivesLogSummary.clear();
     g_ObjectivesWorld = nullptr;
     g_LastObjectivesRefreshMs = 0;
@@ -1920,7 +1816,6 @@ void Utils::CacheObjectives(bool bForce)
         g_CachedDataTableActors = std::move(NewDataTableActors);
         g_CachedInferredActors = std::move(NewInferredActors);
         g_CachedObjectiveHints = std::move(NewHints);
-        CachedSuspectTagNames = std::move(NewTags);
         g_ObjectivesWorld = GVars.World;
         g_LastObjectivesRefreshMs = NowMs;
 
@@ -2087,58 +1982,4 @@ bool Utils::IsObjectiveCompletedForActor(AActor* Actor)
     }
 
     return false;
-}
-
-void cerrf(const char* Format, ...)
-{
-    va_list Args;
-    va_start(Args, Format);
-
-    // Print to stderr
-    vfprintf(stderr, Format, Args);
-
-    va_end(Args);
-}
-
-ACharacter* Utils::GetNearestCharacter(ETeam Team)
-{
-    if (!GVars.World || !GVars.World->VTable) return nullptr;
-    if (!GVars.Level || !GVars.ReadyOrNotChar) return nullptr;
-    
-    ACharacter* NearestCharacter = nullptr;
-    float NearestDistance = FLT_MAX;
-
-    const std::vector<AActor*> ActorsSafe = GetActorsSnapshot();
-
-    for (AActor* Actor : ActorsSafe)
-    {
-        if (!Actor || !Utils::IsValidActor(Actor))
-            continue;
-        AReadyOrNotCharacter* ReadyOrNotChar;
-        if (Actor->IsA(AReadyOrNotCharacter::StaticClass()))
-        {
-            ReadyOrNotChar = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
-            if (!ReadyOrNotChar)
-                continue;
-            bool bIsCivilian = ReadyOrNotChar->IsCivilian();
-            bool bIsSuspect = ReadyOrNotChar->IsSuspect();
-            if (Team == ETeam::TEAM_CIVILIAN && !bIsCivilian)
-                continue;
-            if (Team == ETeam::TEAM_SUSPECT && !bIsSuspect)
-                continue;
-            if (Team == ETeam::TEAM_SWAT && (bIsCivilian || bIsSuspect))
-                continue;
-        }
-        else
-            continue;
-        FVector PlayerLocation = GVars.ReadyOrNotChar->K2_GetActorLocation();
-        FVector TargetLocation = ReadyOrNotChar->K2_GetActorLocation();
-        float Distance = (float)PlayerLocation.GetDistanceTo(TargetLocation);
-        if (Distance < NearestDistance)
-        {
-            NearestDistance = Distance;
-            NearestCharacter = ReadyOrNotChar;
-        }
-    }
-	return NearestCharacter;
 }

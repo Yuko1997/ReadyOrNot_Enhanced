@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "Hooks/DX12Backend.hpp"
 
 struct BonePair { int Parent; int Child; };
 BonePair SuspectSkeletonBones_1[] = {
@@ -35,23 +36,6 @@ BonePair SuspectSkeletonBones_2[] = {
     {100, 103}  // Calf_RI -> Foot_RI
 };
 
-BonePair SuspectSkeletonBones[] = {
-    {44, 45}, // Neck -> Head
-    {5, 44},  // Spine3 -> Neck
-    {3, 5},   // Spine2 -> Spine3
-    {2, 3},   // Spine1 -> Spine2
-    {6, 7},   // Left clavicle -> UpperArm_LE
-    {7, 8},   // UpperArm_LE -> LowerArm_LE
-    {8, 11},  // LowerArm_LE -> Hand_LE
-    {49, 50}, // Right clavicle -> UpperArm_RI
-    {50, 51}, // UpperArm_RI -> LowerArm_RI
-    {51, 54}, // LowerArm_RI -> Hand_RI
-    {111, 112}, // Thigh_LE -> Calf_LE
-    {112, 115}, // Calf_LE -> Foot_LE
-    {99, 100},  // Thigh_RI -> Calf_RI
-    {100, 103}  // Calf_RI -> Foot_RI
-};
-
 BonePair CivilianSkeletonBones_1[] = {
     {50, 51}, // Neck -> Head
     {9, 50},  // Spine3 -> Neck
@@ -70,23 +54,6 @@ BonePair CivilianSkeletonBones_1[] = {
 };
 
 BonePair CivilianSkeletonBones_2[] = {
-    {44, 45}, // neck_1 -> Head
-    {5, 44}, // spine_3 -> neck_1
-    {4, 5}, // spine_2 -> spine_3
-    {3, 4}, // spine_1 -> spine_2
-    {6, 7}, // clavicle_LE -> upperarm_LE
-    {7, 8}, // upperarm_LE -> lowerarm_LE
-    {8, 11}, // lowerarm_LE -> hand_LE
-    {49, 50}, // clavicle_RI -> upperarm_RI
-    {50, 51}, // upperarm_RI -> lowerarm_RI
-    {51, 54}, // lowerarm_RI -> hand_RI
-    {111, 112}, // thigh_LE -> calf_LE
-    {112, 115}, // calf_LE -> foot_LE
-    {99, 100}, // thigh_RI -> calf_RI
-    {100, 103}, // calf_RI -> foot_RI
-};
-
-BonePair CivilianSkeletonBones[] = {
     {44, 45}, // neck_1 -> Head
     {5, 44}, // spine_3 -> neck_1
     {4, 5}, // spine_2 -> spine_3
@@ -164,7 +131,63 @@ namespace
 	bool g_HasAimbotSnapLine = false;
 	FVector g_AimbotSnapLineTarget{};
 
-	void BuildEspSnapshot(EspFrameSnapshot& Out, bool bOnGameThread)
+	struct SavedEspNpcState
+	{
+		bool bSavedMesh = false;
+		EVisibilityBasedAnimTickOption OrigAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPose;
+		uint8 OrigEnableUro = 0;
+		bool bSavedActorTick = false;
+		float OrigActorTickInterval = 0.0f;
+		bool bSavedMoveTick = false;
+		float OrigMoveTickInterval = 0.0f;
+		bool bSavedMeshTick = false;
+		float OrigMeshTickInterval = 0.0f;
+	};
+
+	std::mutex g_EspBackupMutex;
+	UWorld* g_EspBackupWorld = nullptr;
+	std::unordered_map<AReadyOrNotCharacter*, SavedEspNpcState> g_SavedEspNpcs;
+
+	bool SafeRestoreEspNpcPod(AReadyOrNotCharacter* Char, const SavedEspNpcState* State)
+	{
+		if (!Char || !State)
+			return false;
+		__try
+		{
+			if (!Utils::IsValidActor(Char))
+				return false;
+
+			USkeletalMeshComponent* Mesh = Char->Mesh;
+			if (Mesh && !IsBadReadPtr(Mesh, sizeof(void*)) && Mesh->VTable && UKismetSystemLibrary::IsValid(Mesh))
+			{
+				if (State->bSavedMesh)
+				{
+					Mesh->VisibilityBasedAnimTickOption = State->OrigAnimTickOption;
+					Mesh->bEnableUpdateRateOptimizations = State->OrigEnableUro;
+				}
+				if (State->bSavedMeshTick)
+					Mesh->SetComponentTickIntervalAndCooldown(State->OrigMeshTickInterval);
+			}
+
+			if (State->bSavedActorTick)
+				Char->SetActorTickInterval(State->OrigActorTickInterval);
+
+			if (State->bSavedMoveTick && Char->CharacterMovement &&
+				!IsBadReadPtr(Char->CharacterMovement, sizeof(void*)) &&
+				Char->CharacterMovement->VTable &&
+				UKismetSystemLibrary::IsValid(Char->CharacterMovement))
+			{
+				Char->CharacterMovement->SetComponentTickIntervalAndCooldown(State->OrigMoveTickInterval);
+			}
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+	}
+
+	void BuildEspSnapshot(EspFrameSnapshot& Out)
 	{
 		Out.Clear();
 
@@ -407,19 +430,81 @@ namespace
 				const FVector ActorLocation = TargetActor->K2_GetActorLocation();
 				if (bHasPov && PovLoc.GetDistanceTo(ActorLocation) > 15000.0f) continue;
 
-				if (bOnGameThread && !bIsSwat && !bIsPlayer && (ESPSettings.Bones || ESPSettings.ShowBox))
+				if (!bIsSwat && !bIsPlayer && (ESPSettings.Bones || ESPSettings.ShowBox))
 				{
+					SavedEspNpcState Orig{};
+					Orig.OrigAnimTickOption = Mesh->VisibilityBasedAnimTickOption;
+					Orig.OrigEnableUro = Mesh->bEnableUpdateRateOptimizations;
+					Orig.bSavedMesh = true;
+					Orig.OrigActorTickInterval = TargetActor->PrimaryActorTick.TickInterval;
+					Orig.OrigMeshTickInterval = Mesh->PrimaryComponentTick.TickInterval;
+					const bool bHasMove = (TargetActor->CharacterMovement && !IsBadReadPtr(TargetActor->CharacterMovement, sizeof(void*)) && TargetActor->CharacterMovement->VTable);
+					if (bHasMove)
+						Orig.OrigMoveTickInterval = TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval;
+
+					bool bDidModify = false;
 					if (Mesh->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones)
+					{
 						Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+						bDidModify = true;
+					}
 					if (Mesh->bEnableUpdateRateOptimizations)
+					{
 						Mesh->bEnableUpdateRateOptimizations = false;
+						bDidModify = true;
+					}
 
 					if (!bIsDeadOrIncap && TargetActor->PrimaryActorTick.TickInterval > 0.0f)
+					{
+						Orig.bSavedActorTick = true;
 						TargetActor->SetActorTickInterval(0.0f);
-					if (!bIsDeadOrIncap && TargetActor->CharacterMovement && TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval > 0.0f)
+						bDidModify = true;
+					}
+					if (!bIsDeadOrIncap && bHasMove && TargetActor->CharacterMovement->PrimaryComponentTick.TickInterval > 0.0f)
+					{
+						Orig.bSavedMoveTick = true;
 						TargetActor->CharacterMovement->SetComponentTickIntervalAndCooldown(0.0f);
+						bDidModify = true;
+					}
 					if (Mesh->PrimaryComponentTick.TickInterval > 0.0f)
+					{
+						Orig.bSavedMeshTick = true;
 						Mesh->SetComponentTickIntervalAndCooldown(0.0f);
+						bDidModify = true;
+					}
+
+					if (bDidModify)
+					{
+						std::lock_guard<std::mutex> Lock(g_EspBackupMutex);
+						if (g_EspBackupWorld != World)
+						{
+							g_SavedEspNpcs.clear();
+							g_EspBackupWorld = World;
+						}
+						auto It = g_SavedEspNpcs.find(TargetActor);
+						if (It == g_SavedEspNpcs.end())
+						{
+							g_SavedEspNpcs.emplace(TargetActor, Orig);
+						}
+						else
+						{
+							if (Orig.bSavedActorTick && !It->second.bSavedActorTick)
+							{
+								It->second.bSavedActorTick = true;
+								It->second.OrigActorTickInterval = Orig.OrigActorTickInterval;
+							}
+							if (Orig.bSavedMoveTick && !It->second.bSavedMoveTick)
+							{
+								It->second.bSavedMoveTick = true;
+								It->second.OrigMoveTickInterval = Orig.OrigMoveTickInterval;
+							}
+							if (Orig.bSavedMeshTick && !It->second.bSavedMeshTick)
+							{
+								It->second.bSavedMeshTick = true;
+								It->second.OrigMeshTickInterval = Orig.OrigMeshTickInterval;
+							}
+						}
+					}
 				}
 
 				ImVec2 ActorScreen{};
@@ -750,7 +835,7 @@ namespace
 	void CaptureESPImpl()
 	{
 		EspFrameSnapshot Local;
-		BuildEspSnapshot(Local, true);
+		BuildEspSnapshot(Local);
 		if (Local.TimestampMs != 0)
 		{
 			std::lock_guard<std::mutex> Lock(g_EspSnapshotMutex);
@@ -771,14 +856,39 @@ namespace
 	}
 }
 
-void Cheats::EnsureDrawHUDNameCached()
-{
-	// Live ComparisonIndex is discovered directly in hkProcessEvent when AHUD::ReceiveDrawHUD runs.
-}
-
 void Cheats::CaptureESPOnGameThread()
 {
 	SafeCaptureESPImpl();
+}
+
+void Cheats::RestoreEspModifications()
+{
+	std::unordered_map<AReadyOrNotCharacter*, SavedEspNpcState> ToRestore;
+	UWorld* BackupWorld = nullptr;
+	{
+		std::lock_guard<std::mutex> Lock(g_EspBackupMutex);
+		if (g_SavedEspNpcs.empty())
+		{
+			g_EspBackupWorld = nullptr;
+			return;
+		}
+		BackupWorld = g_EspBackupWorld;
+		ToRestore.swap(g_SavedEspNpcs);
+		g_EspBackupWorld = nullptr;
+	}
+
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != BackupWorld)
+		return;
+
+	int Restored = 0;
+	for (const auto& Pair : ToRestore)
+	{
+		if (SafeRestoreEspNpcPod(Pair.first, &Pair.second))
+			++Restored;
+	}
+	if (Restored > 0)
+		DX12::Log("[UnloadRestore][ESP] restoredNpcs=%d", Restored);
 }
 
 void Cheats::ClearEspSnapshot()
@@ -795,6 +905,11 @@ void Cheats::ClearEspSnapshot()
 	{
 		std::lock_guard<std::mutex> Lock(TracerMutex);
 		BulletTracersList.clear();
+	}
+	{
+		std::lock_guard<std::mutex> Lock(g_EspBackupMutex);
+		g_SavedEspNpcs.clear();
+		g_EspBackupWorld = nullptr;
 	}
 }
 

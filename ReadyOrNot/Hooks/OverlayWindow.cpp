@@ -498,7 +498,7 @@ namespace
 		bool deleteWasDown = false;
 		bool endWasDown = false;
 
-		while (!g_StopRequested.load(std::memory_order_acquire) && !Cleaning.load(std::memory_order_acquire))
+		while (!g_StopRequested.load(std::memory_order_acquire) && !g_Unloading.load(std::memory_order_acquire) && !Cleaning.load(std::memory_order_acquire))
 		{
 			MSG msg;
 			while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
@@ -511,7 +511,7 @@ namespace
 				TranslateMessage(&msg);
 				DispatchMessageW(&msg);
 			}
-			if (g_StopRequested.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
+			if (g_StopRequested.load(std::memory_order_acquire) || g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
 				break;
 
 			if (!g_GameHwnd || !IsWindow(g_GameHwnd))
@@ -586,7 +586,7 @@ namespace
 			const bool endIsDown = (GetAsyncKeyState(VK_END) & 0x8000) != 0;
 			if (endIsDown && !endWasDown)
 			{
-				Cleaning.store(true, std::memory_order_release);
+				g_Unloading.store(true, std::memory_order_release);
 				break;
 			}
 			endWasDown = endIsDown;
@@ -686,11 +686,6 @@ void OverlayWindow::Stop()
 	if (g_Thread.joinable())
 		g_Thread.join();
 	g_OnFrame = nullptr;
-}
-
-bool OverlayWindow::IsRunning()
-{
-	return g_Running.load(std::memory_order_acquire);
 }
 
 bool OverlayWindow::HasFailed()

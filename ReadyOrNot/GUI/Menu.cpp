@@ -230,7 +230,7 @@ void GUI::RenderMenu()
 		if (ImGui::BeginTabItem(Localization::T("TAB_PLAYER")))
 		{
 			if (ImGui::Checkbox(Localization::T("GODMODE"), &CVars.GodMode))
-				Cheats::ToggleGodMode();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::ToggleGodMode(); });
 			HostOnlyTooltip();
 
 			ImGui::Checkbox(Localization::T("AUTO_HEAL"), &CVars.AutoHeal);
@@ -270,7 +270,7 @@ void GUI::RenderMenu()
 
 			if (ImGui::SliderFloat(Localization::T("FOV"), &CVars.FOV, 0.1f, 179.9f))
 			{
-				Cheats::ChangeFOV();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::ChangeFOV(); });
 			}
 
 			ImGui::Separator();
@@ -313,22 +313,22 @@ void GUI::RenderMenu()
 			AddDefaultTooltip(Localization::T("AUTO_RELOAD_TOOLTIP"));
 
 			if (ImGui::Button(Localization::T("REMOVE_RECOIL")))
-				Cheats::RemoveRecoil();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::RemoveRecoil(); });
 
 			if (ImGui::Button(Localization::T("REMOVE_SPREAD")))
-				Cheats::RemoveSpread();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::RemoveSpread(); });
 
 			if (ImGui::Button(Localization::T("ADD_FULLAUTO")))
-				Cheats::AddAutoFire();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::AddAutoFire(); });
 
 			if (ImGui::Button(Localization::T("ADD_PENETRATION")))
-				Cheats::PenetrateWalls();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::PenetrateWalls(); });
 
 			if (ImGui::Button(Localization::T("INSTAKILL")))
-				Cheats::InstaKill();
+				Cheats::EnqueueGameThreadAction([]() { Cheats::InstaKill(); });
 
 			if (ImGui::Button(Localization::T("INCREASE_FIRERATE")))
-				Cheats::SetFireRate(0.001f);
+				Cheats::EnqueueGameThreadAction([]() { Cheats::SetFireRate(0.001f); });
 
 			ImGui::Checkbox(Localization::T("SHOOT_FROM_RETICLE"), &CVars.ShootFromReticle);
 

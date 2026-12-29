@@ -13,6 +13,7 @@ using namespace SDK;
 
 std::atomic<int> g_WsSendHookCount{ 0 };
 std::atomic<int> g_EosP2PHookCount{ 0 };
+std::atomic<int> g_EosNatQueryInFlight{ 0 };
 extern std::atomic<bool> Cleaning;
 
 namespace
@@ -83,7 +84,6 @@ namespace
 	using tSteamInitRelay = void(__cdecl*)(void* self);
 	using tSteamCheckPing = bool(__cdecl*)(void* self, float flMaxAgeSeconds);
 	using tSteamGetRelayStatus = int(__cdecl*)(void* self, void* pDetails);
-	using tSteamGetPOPCount = int(__cdecl*)(void* self);
 	using tSteamGetPOPList = int(__cdecl*)(void* self, uint32_t* list, int nListSz);
 	using tSteamGetDirectPing = int(__cdecl*)(void* self, uint32_t popID);
 	using tSteamGetPingToDC = int(__cdecl*)(void* self, uint32_t popID, uint32_t* pViaRelayPoP);
@@ -98,7 +98,6 @@ namespace
 		tSteamInitRelay InitRelay = nullptr;
 		tSteamCheckPing CheckPing = nullptr;
 		tSteamGetRelayStatus GetRelayStatus = nullptr;
-		tSteamGetPOPCount GetPOPCount = nullptr;
 		tSteamGetPOPList GetPOPList = nullptr;
 		tSteamGetDirectPing GetDirectPing = nullptr;
 		tSteamGetPingToDC GetPingToDC = nullptr;
@@ -169,7 +168,6 @@ namespace
 	using EOS_ProductUserId = void*;
 	using EOS_NotificationId = uint64_t;
 	using EOS_EResult = int32_t;
-	using EOS_Bool = int32_t;
 
 	constexpr EOS_EResult kEosSuccess = 0;
 	constexpr EOS_NotificationId kEosInvalidNotificationId = 0;
@@ -443,7 +441,7 @@ namespace
 	EOS_EResult __cdecl hkEosP2PSendPacket(EOS_HP2P Handle, const EosP2PSendPacketOptionsPrefix* Options)
 	{
 		EosP2PHookScope Scope;
-		if (Handle && !Cleaning.load(std::memory_order_relaxed))
+		if (Handle && !g_Unloading.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed))
 		{
 			if (g_EosP2PHandle.load(std::memory_order_relaxed) != Handle)
 				g_EosP2PHandle.store(Handle, std::memory_order_release);
@@ -457,7 +455,7 @@ namespace
 	EOS_EResult __cdecl hkEosP2PGetNextReceivedPacketSize(EOS_HP2P Handle, const EosP2PGetNextReceivedPacketSizeOptionsPrefix* Options, uint32_t* OutPacketSizeBytes)
 	{
 		EosP2PHookScope Scope;
-		if (Handle && !Cleaning.load(std::memory_order_relaxed))
+		if (Handle && !g_Unloading.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed))
 		{
 			if (g_EosP2PHandle.load(std::memory_order_relaxed) != Handle)
 				g_EosP2PHandle.store(Handle, std::memory_order_release);
@@ -471,7 +469,11 @@ namespace
 	void __cdecl OnEosQueryNATTypeComplete(const EosP2POnQueryNATTypeCompleteInfo* Data)
 	{
 		EosP2PHookScope Scope;
-		if (!Data || Cleaning.load(std::memory_order_acquire))
+		int Prev = g_EosNatQueryInFlight.load(std::memory_order_acquire);
+		while (Prev > 0 && !g_EosNatQueryInFlight.compare_exchange_weak(Prev, Prev - 1, std::memory_order_acq_rel))
+		{
+		}
+		if (!Data || g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
 			return;
 		if (Data->ResultCode == kEosSuccess)
 		{
@@ -487,7 +489,7 @@ namespace
 	void __cdecl OnEosPeerConnectionEstablished(const EosP2POnPeerConnectionEstablishedInfo* Data)
 	{
 		EosP2PHookScope Scope;
-		if (!Data || Cleaning.load(std::memory_order_acquire))
+		if (!Data || g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
 			return;
 
 		const int PrevType = g_EosConnectionType.load(std::memory_order_relaxed);
@@ -510,7 +512,7 @@ namespace
 	void __cdecl OnEosPeerConnectionInterrupted(const EosP2POnPeerConnectionInterruptedInfo* Data)
 	{
 		EosP2PHookScope Scope;
-		if (!Data || Cleaning.load(std::memory_order_acquire))
+		if (!Data || g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
 			return;
 		DX12::Log("[Network][EOS] peer interrupted");
 	}
@@ -518,7 +520,7 @@ namespace
 	void __cdecl OnEosRemoteConnectionClosed(const EosP2POnRemoteConnectionClosedInfo* Data)
 	{
 		EosP2PHookScope Scope;
-		if (!Data || Cleaning.load(std::memory_order_acquire))
+		if (!Data || g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
 			return;
 		DX12::Log("[Network][EOS] peer closed reason=%d", Data->Reason);
 	}
@@ -557,6 +559,9 @@ namespace
 	{
 		if (!Handle || !g_EosApi.QueryNATType)
 			return;
+		if (g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
+			return;
+		g_EosNatQueryInFlight.fetch_add(1, std::memory_order_acq_rel);
 		__try
 		{
 			EosP2PQueryNATTypeOptions Opts{ 1 };
@@ -564,6 +569,10 @@ namespace
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
+			int Prev = g_EosNatQueryInFlight.load(std::memory_order_acquire);
+			while (Prev > 0 && !g_EosNatQueryInFlight.compare_exchange_weak(Prev, Prev - 1, std::memory_order_acq_rel))
+			{
+			}
 		}
 	}
 
@@ -1236,7 +1245,7 @@ namespace
 	int WINAPI hkSendTo(UINT_PTR s, const char* buf, int len, int flags, const void* to, int tolen)
 	{
 		WsHookScope Scope;
-		if (g_TrackUdpPeers.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed) && to && tolen >= 16)
+		if (g_TrackUdpPeers.load(std::memory_order_relaxed) && !g_Unloading.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed) && to && tolen >= 16)
 			RecordPeerSockAddr(to, tolen, (len > 0) ? len : 0);
 		return oSendTo ? oSendTo(s, buf, len, flags, to, tolen) : -1;
 	}
@@ -1245,7 +1254,7 @@ namespace
 		DWORD dwFlags, const void* lpTo, int iTolen, void* lpOverlapped, void* lpCompletionRoutine)
 	{
 		WsHookScope Scope;
-		if (g_TrackUdpPeers.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed) && lpTo && iTolen >= 16)
+		if (g_TrackUdpPeers.load(std::memory_order_relaxed) && !g_Unloading.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed) && lpTo && iTolen >= 16)
 		{
 			int TotalBytes = 0;
 			if (lpBuffers && dwBufferCount > 0)
@@ -1879,7 +1888,6 @@ namespace
 		g_SteamApi.InitRelay = reinterpret_cast<tSteamInitRelay>(GetProcAddress(hSteam, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess"));
 		g_SteamApi.CheckPing = reinterpret_cast<tSteamCheckPing>(GetProcAddress(hSteam, "SteamAPI_ISteamNetworkingUtils_CheckPingDataUpToDate"));
 		g_SteamApi.GetRelayStatus = reinterpret_cast<tSteamGetRelayStatus>(GetProcAddress(hSteam, "SteamAPI_ISteamNetworkingUtils_GetRelayNetworkStatus"));
-		g_SteamApi.GetPOPCount = reinterpret_cast<tSteamGetPOPCount>(GetProcAddress(hSteam, "SteamAPI_ISteamNetworkingUtils_GetPOPCount"));
 		g_SteamApi.GetPOPList = reinterpret_cast<tSteamGetPOPList>(GetProcAddress(hSteam, "SteamAPI_ISteamNetworkingUtils_GetPOPList"));
 		g_SteamApi.GetDirectPing = reinterpret_cast<tSteamGetDirectPing>(GetProcAddress(hSteam, "SteamAPI_ISteamNetworkingUtils_GetDirectPingToPOP"));
 		g_SteamApi.GetPingToDC = reinterpret_cast<tSteamGetPingToDC>(GetProcAddress(hSteam, "SteamAPI_ISteamNetworkingUtils_GetPingToDataCenter"));
@@ -3029,6 +3037,23 @@ void Cheats::RestoreNetworkStabilizerNow()
 	if (EOS_HP2P Handle = g_EosP2PHandle.load(std::memory_order_acquire))
 		RestoreEosP2PConfigOnGameThread(Handle);
 	g_EosRestoreRequested.store(true, std::memory_order_release);
+	g_WasStabilizerEnabled = false;
+	g_WasHighPingSmoothing = false;
+	g_LastApplySig = NetworkApplySignature{};
+	g_LastScanMs = 0;
+}
+
+void Cheats::RestoreExternalNetworkStateOnFallback()
+{
+	ResetSteamConfigToDefaults();
+	{
+		std::lock_guard<std::mutex> Lock(g_NetBackupMutex);
+		g_SavedNetDrivers.clear();
+		g_SavedNetConnections.clear();
+		g_SavedNetworkManagers.clear();
+		g_SavedGameSessions.clear();
+		g_SavedEngineNetTicks = SavedEngineNetTicksState{};
+	}
 	g_WasStabilizerEnabled = false;
 	g_WasHighPingSmoothing = false;
 	g_LastApplySig = NetworkApplySignature{};

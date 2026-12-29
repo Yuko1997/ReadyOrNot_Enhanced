@@ -42,11 +42,7 @@ namespace Localization
         AddString("MENU_TITLE", "Ready or Not Free Cheat - PeachMarrow12 / Yuko1997", (const char*)u8"Ready or Not 免费辅助 - PeachMarrow12 / Yuko1997");
         AddString("TAB_ABOUT", "About", (const char*)u8"关于");
         AddString("TAB_PLAYER", "Player", (const char*)u8"玩家");
-        AddString("TAB_WEAPON", "Weapon", (const char*)u8"武器");
-        AddString("TAB_WORLD", "World", (const char*)u8"世界");
         AddString("TAB_NETWORK", "Network", (const char*)u8"网络");
-        AddString("TAB_MISC", "Misc", (const char*)u8"杂项");
-        AddString("TAB_CONFIG", "Config", (const char*)u8"配置");
     
         AddString("UNKNOWN_TRAP", "Unknown Trap", (const char*)u8"未知陷阱");
         AddString("EXPLOSIVE_TRAP", "Explosive Trap", (const char*)u8"爆炸陷阱");
@@ -54,18 +50,11 @@ namespace Localization
         AddString("ALARM_TRAP", "Alarm Trap", (const char*)u8"报警器陷阱");
         AddString("ACTIVE_FEATURES_LIST", "Active Features List", (const char*)u8"已开启功能列表");
         AddString("ACTIVE_FEATURES", "Active Features:", (const char*)u8"已开启功能:");
-        AddString("GODMODE", "GodMode", (const char*)u8"无敌模式");
         AddString("INF_AMMO", "Inf Ammo", (const char*)u8"无限弹药");
-        AddString("AIMBOT", "Aimbot", (const char*)u8"自瞄");
-        AddString("ESP", "ESP", (const char*)u8"透视");
         AddString("SPEED_X_1F", "Speed x%.1f", (const char*)u8"速度修改 x%.1f");
-        AddString("SILENT_AIM", "Silent Aim", (const char*)u8"静默自瞄");
-        AddString("NOCLIP", "NoClip", (const char*)u8"穿墙模式");
         AddString("CUSTOM_RETICLE", "Custom Reticle", (const char*)u8"自定义准星");
-        AddString("TRIGGERBOT", "TriggerBot", (const char*)u8"自动射击");
         AddString("PLAYER_LIST", "Player List", (const char*)u8"玩家列表");
         AddString("CURRENT_PLAYERS", "Current Players:", (const char*)u8"当前玩家:");
-        AddString("GODMODE", "GodMode", (const char*)u8"无敌");
         AddString("TELEPORT_TO_ME", "Teleport to Me", (const char*)u8"传送到我这");
         AddString("GIVE_SUPER_SPEED", "Give Super Speed", (const char*)u8"赋予极速");
         AddString("HOST_ONLY_IF_YOU_ARE_NOT_THE_HOST_THIS_FEATURE_WILL_NOT_FUNCTION", "Host Only - If you are not the host, this feature will not function.", (const char*)u8"仅限房主 (Host Only) - 如果你不是房主，此功能将不起作用。");
@@ -148,7 +137,6 @@ namespace Localization
         AddString("FULL_SCORE_ON_KILL_TOOLTIP", "Awards full live-arrest score (35/35) and revokes suspect force penalties even when suspects are killed or incapacitated. (Solo / Host only)", (const char*)u8"击毙或使嫌疑人失能时依然给予活捉满分（35/35），并撤销对该嫌疑人的武力扣分。（仅单人/房主有效）");
         AddString("LOBBY_WEAPONS", "Lobby Weapons", (const char*)u8"警局内使用武器开火");
         AddString("LOBBY_WEAPONS_TOOLTIP", "Unlocks weapon usage and disables forced low-ready volumes inside the police station / lobby.", (const char*)u8"解除警局/大厅内的装备与开火限制，并禁用强制低姿持枪区域。");
-        AddString("MISC", "Misc", (const char*)u8"杂项");
         AddString("SAVE_SETTINGS", "Save Settings", (const char*)u8"保存设置");
         AddString("LOAD_SETTINGS", "Load Settings", (const char*)u8"加载设置");
         AddString("THIS_ONLY_SAVES_LOADS_CONFIGURATION_NOT_WHICH_FEATURES_ARE_ENABLED", "This only saves/loads configuration, not which features are enabled.", (const char*)u8"这些只保存和加载配置，而不是哪些功能已启用。");
@@ -162,7 +150,6 @@ namespace Localization
         AddString("AIMBOT_FOV", "Aimbot FOV", (const char*)u8"自瞄视野 (Aimbot FOV)");
         AddString("REQUIRE_LOS", "Require LOS", (const char*)u8"需要可见性 (LOS)");
         AddString("TARGET_MUST_BE_VISIBLE_REQUIRES_LINE_OF_SIGHT_CHECK", "Target must be visible; requires line-of-sight check.", (const char*)u8"目标必须可见；需要视线检查。");
-        AddString("TARGET_CIVILIANS", "Target Civilians", (const char*)u8"目标平民");
         AddString("TARGET_DEAD", "Target Dead", (const char*)u8"目标已死亡单位");
         AddString("TARGET_ARRESTED", "Target Arrested", (const char*)u8"目标已逮捕单位");
         AddString("TARGET_ALL", "Target All", (const char*)u8"目标所有单位");
@@ -170,7 +157,6 @@ namespace Localization
         AddString("MIN_DISTANCE", "Min Distance", (const char*)u8"最小距离");
         AddString("SMOOTH_AIM", "Smooth Aim", (const char*)u8"平滑自瞄");
         AddString("SMOOTHING", "Smoothing", (const char*)u8"平滑系数");
-        AddString("DRAW_ARROW", "Draw Arrow", (const char*)u8"显示指向箭头");
         AddString("DRAW_FOV", "Draw FOV", (const char*)u8"显示视野范围");
         AddString("TARGET_BONE", "Target Bone", (const char*)u8"目标骨骼");
         AddString("BONE_HEAD", "Head", (const char*)u8"头部");
@@ -187,7 +173,6 @@ namespace Localization
         AddString("REQUIRE_KEY_HELD", "Require Key Held", (const char*)u8"需要热键配合");
         AddString("AIMBOT_KEY", "Aimbot Key", (const char*)u8"选择自瞄按键");
         AddString("AIMBOT_ONLY_ACTIVATES_WHILE_HOLDING_THIS_KEY", "Aimbot only activates while holding this key", (const char*)u8"仅在按住此键时激活自瞄");
-        AddString("EXCLUDE_TARGET_SUSPECTS", "Exclude Target Suspects", (const char*)u8"排除任务目标嫌疑人");
         AddString("REGULAR_AIMBOT_WILL_NOT_TARGET_MISSION_CRITICAL_SUSPECTS_THAT_SHOULD_BE_ARRESTED", "Regular aimbot will not target mission-critical suspects that should be arrested.", (const char*)u8"开启后常规自瞄不会瞄准需要逮捕的任务目标嫌疑人。");
         AddString("ESP_SETTINGS", "ESP Settings", (const char*)u8"透视设置");
         AddString("SHOW_TEAM", "Show Team", (const char*)u8"显示队友");

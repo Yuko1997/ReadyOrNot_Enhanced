@@ -140,7 +140,7 @@ namespace
 bool hkIsInLobbyFiringRange(AActor* Actor)
 {
 	ProcessEventScope Scope(g_LobbyFiringRangeHookCount);
-	if (CVars.LobbyWeapons && !Cleaning.load() && !Utils::bIsLoading.load())
+	if (CVars.LobbyWeapons && !g_Unloading.load(std::memory_order_acquire) && !Cleaning.load(std::memory_order_acquire) && !Utils::bIsLoading.load())
 		return true;
 	return oIsInLobbyFiringRange ? oIsInLobbyFiringRange(Actor) : false;
 }
@@ -160,12 +160,22 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 			if (g_TeardownPending.exchange(false, std::memory_order_acq_rel))
 			{
 				bInsideHook = true;
-				Cheats::FlushGameThreadActions();
+				try
+				{
+					Cheats::RestoreAllGameChangesOnGameThread();
+				}
+				catch (...)
+				{
+					DX12::Log("[UnloadRestore] C++ exception during GameThread restore");
+				}
+				g_TeardownDone.store(true, std::memory_order_release);
 				bInsideHook = false;
 			}
+			if (oProcessEvent) oProcessEvent(Object, Function, Params);
+			return;
 		}
 	}
-	if (!Object || !Function || Cleaning.load() || bInsideHook || OverlayWindow::IsOverlayThread()) {
+	if (!Object || !Function || g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire) || bInsideHook || OverlayWindow::IsOverlayThread()) {
 		if (oProcessEvent) oProcessEvent(Object, Function, Params);
 		return;
 	}
@@ -211,7 +221,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 			if (bIsDrawHUD || (NowMs - LastTickMs) >= 8)
 			{
 				g_LastGameTickMs.store(NowMs, std::memory_order_relaxed);
-				TickGameThreadFrame(bIsDrawHUD);
+				TickGameThreadFrame();
 			}
 		}
 
@@ -679,9 +689,7 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 						bool IsLocalPlayerShot = (GVars.ReadyOrNotChar && Utils::IsValidActor(GVars.ReadyOrNotChar) && Weapon->Owner == GVars.ReadyOrNotChar);
 
 						FVector TracerStart; // Where the line starts VISUALLY (Muzzle)
-						FVector ShotStart;   // Where the bullet starts LOGICALLY (Muzzle or Reticle)
 						FVector Direction;
-						int32 Seed = 0;
 						bool ShouldAddTracer = false;
 
 						if (FuncName == "Server_OnFire") {
@@ -725,7 +733,6 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 						else { // Multicast_OnFire
 							auto* P = static_cast<Params::BaseMagazineWeapon_Multicast_OnFire*>(Params);
 							TracerStart = P->SpawnLoc;
-							ShotStart = P->SpawnLoc;
 							Direction = FVector(P->DirectionNet.X, P->DirectionNet.Y, P->DirectionNet.Z);
 							ShouldAddTracer = true;
 						}
@@ -855,7 +862,7 @@ bool Hooks::HookLobbyFiringRange()
 const char* __fastcall hkGetPersonaName(void* Self)
 {
 	ProcessEventScope Scope(g_SteamNameHookCount);
-	if (CVars.CustomPlayerName && !Cleaning.load())
+	if (CVars.CustomPlayerName && !g_Unloading.load(std::memory_order_acquire) && !Cleaning.load(std::memory_order_acquire))
 	{
 		static thread_local char TlsBuf[128];
 		if (Cheats::CopyCustomPlayerNameUtf8(TlsBuf, sizeof(TlsBuf)))
@@ -867,7 +874,7 @@ const char* __fastcall hkGetPersonaName(void* Self)
 const char* __fastcall hkGetFriendPersonaName(void* Self, uint64_t SteamIdFriend)
 {
 	ProcessEventScope Scope(g_SteamNameHookCount);
-	if (CVars.CustomPlayerName && !Cleaning.load() && g_LocalSteamId != 0 && SteamIdFriend == g_LocalSteamId)
+	if (CVars.CustomPlayerName && !g_Unloading.load(std::memory_order_acquire) && !Cleaning.load(std::memory_order_acquire) && g_LocalSteamId != 0 && SteamIdFriend == g_LocalSteamId)
 	{
 		static thread_local char TlsBuf[128];
 		if (Cheats::CopyCustomPlayerNameUtf8(TlsBuf, sizeof(TlsBuf)))

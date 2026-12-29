@@ -251,7 +251,6 @@ std::string SerializeSettings()
 	PUT_B("silentaim", ExcludeTargetSuspects, SilentAimSettings.ExcludeTargetSuspects);
 
 	Out << "\n[misc]\n";
-	PUT_B("misc", Reticle, MiscSettings.Reticle);
 	PUT_V4("misc", ReticleColor, MiscSettings.ReticleColor);
 	PUT_F("misc", ReticleSize, MiscSettings.ReticleSize);
 	PUT_V2("misc", ReticlePosition, MiscSettings.ReticlePosition);
@@ -282,14 +281,12 @@ std::string SerializeSettings()
 	PUT_F("cvars", Speed, CVars.Speed);
 	PUT_B("cvars", SpeedEnabled, CVars.SpeedEnabled);
 	PUT_B("cvars", SilentAim, CVars.SilentAim);
-	PUT_B("cvars", NoClip, CVars.NoClip);
 	PUT_B("cvars", Reticle, CVars.Reticle);
 	PUT_B("cvars", TriggerBot, CVars.TriggerBot);
 	PUT_B("cvars", RenderOptions, CVars.RenderOptions);
 	PUT_F("cvars", FOV, CVars.FOV);
 	PUT_B("cvars", ListPlayers, CVars.ListPlayers);
 	PUT_B("cvars", ShootFromReticle, CVars.ShootFromReticle);
-	PUT_B("cvars", SaveDebugToFile, CVars.SaveDebugToFile);
 	PUT_B("cvars", BulletTime, CVars.BulletTime);
 	PUT_B("cvars", ForceOfficialScore, CVars.ForceOfficialScore);
 	PUT_B("cvars", LobbyWeapons, CVars.LobbyWeapons);
@@ -502,7 +499,6 @@ void ConfigManager::LoadSettings()
 	GetBool("silentaim.MagicBullet", SilentAimSettings.MagicBullet);
 	GetBool("silentaim.ExcludeTargetSuspects", SilentAimSettings.ExcludeTargetSuspects);
 
-	GetBool("misc.Reticle", MiscSettings.Reticle);
 	GetVec4("misc.ReticleColor", MiscSettings.ReticleColor);
 	GetFloat("misc.ReticleSize", MiscSettings.ReticleSize);
 	GetVec2("misc.ReticlePosition", MiscSettings.ReticlePosition);
@@ -536,14 +532,12 @@ void ConfigManager::LoadSettings()
 	GetFloat("cvars.Speed", CVars.Speed);
 	GetBool("cvars.SpeedEnabled", CVars.SpeedEnabled);
 	GetBool("cvars.SilentAim", CVars.SilentAim);
-	GetBool("cvars.NoClip", CVars.NoClip);
 	GetBool("cvars.Reticle", CVars.Reticle);
 	GetBool("cvars.TriggerBot", CVars.TriggerBot);
 	GetBool("cvars.RenderOptions", CVars.RenderOptions);
 	GetFloat("cvars.FOV", CVars.FOV);
 	GetBool("cvars.ListPlayers", CVars.ListPlayers);
 	GetBool("cvars.ShootFromReticle", CVars.ShootFromReticle);
-	GetBool("cvars.SaveDebugToFile", CVars.SaveDebugToFile);
 	GetBool("cvars.BulletTime", CVars.BulletTime);
 	GetBool("cvars.ForceOfficialScore", CVars.ForceOfficialScore);
 	GetBool("cvars.LobbyWeapons", CVars.LobbyWeapons);

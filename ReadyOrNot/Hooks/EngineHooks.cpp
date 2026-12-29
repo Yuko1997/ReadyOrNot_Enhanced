@@ -13,10 +13,15 @@ extern std::atomic<int> g_LobbyFiringRangeHookCount;
 extern std::atomic<int> g_SteamNameHookCount;
 extern std::atomic<int> g_WsSendHookCount;
 extern std::atomic<int> g_EosP2PHookCount;
+extern std::atomic<int> g_EosNatQueryInFlight;
 extern std::atomic<bool> Cleaning;
 
 namespace
 {
+	bool g_MinHookInitialized = false;
+	bool g_BulletTimeModified = false;
+	float g_SavedTimeDilation = 1.0f;
+	UWorld* g_BulletTimeWorld = nullptr;
 	double QpcSeconds()
 	{
 		static double Frequency = 0.0;
@@ -175,7 +180,7 @@ namespace
 		}
 	}
 
-	void RunGameThreadCheats(bool bFromDrawHUD, bool bInGracePeriod, FrameTiming& Timing)
+	void RunGameThreadCheats(FrameTiming& Timing)
 	{
 		static UWorld* LastWorld = nullptr;
 		static bool LastLoading = false;
@@ -184,7 +189,7 @@ namespace
 		static UWorld* GraceWorld = nullptr;
 		static uint64_t GraceUntilMs = 0;
 		static bool GraceInitialized = false;
-		static bool s_WasBulletTime = false;
+		static bool s_WasEspEnabled = false;
 		static int GameFrame = 0;
 
 		GVars.AutoSetVariables();
@@ -196,7 +201,10 @@ namespace
 		{
 			Cheats::ClearPendingWorldQueues();
 			g_CanDrawReticle.store(false, std::memory_order_relaxed);
-			s_WasBulletTime = false;
+			g_BulletTimeModified = false;
+			g_BulletTimeWorld = nullptr;
+			g_SavedTimeDilation = 1.0f;
+			s_WasEspEnabled = false;
 			DX12::Log("[gt %d] world=%p (%s) persistent=%p gamestate=%p", GameFrame, (void*)GVars.World, GVars.World ? GVars.World->GetName().c_str() : "null", (void*)GVars.Level, (void*)GVars.GameState);
 			LastWorld = GVars.World;
 			if (Utils::bIsLoading.load())
@@ -247,17 +255,26 @@ namespace
 			return;
 		}
 		g_OverlayPausedForWorldGrace.store(false, std::memory_order_release);
-		(void)bFromDrawHUD;
-		(void)bInGracePeriod;
 
-		if (CVars.ForceOfficialScore)
-			Cheats::UpdateOfficialScore();
+		Cheats::UpdateOfficialScore();
 
-		if (CVars.BulletTime || s_WasBulletTime)
+		if (CVars.BulletTime)
 		{
 			if (GVars.World && GVars.World->K2_GetWorldSettings())
-				GVars.World->K2_GetWorldSettings()->TimeDilation = CVars.BulletTime ? 0.3f : 1.0f;
-			s_WasBulletTime = CVars.BulletTime;
+			{
+				AWorldSettings* WS = GVars.World->K2_GetWorldSettings();
+				if (!g_BulletTimeModified || g_BulletTimeWorld != GVars.World)
+				{
+					g_SavedTimeDilation = WS->TimeDilation;
+					g_BulletTimeWorld = GVars.World;
+					g_BulletTimeModified = true;
+				}
+				WS->TimeDilation = 0.3f;
+			}
+		}
+		else if (g_BulletTimeModified)
+		{
+			Cheats::RestoreBulletTimeOnGameThread();
 		}
 
 		bool bCanDrawReticle = false;
@@ -288,9 +305,12 @@ namespace
 			Cheats::CaptureESPOnGameThread();
 			Timing.Esp = QpcSeconds() - EspStart;
 		}
+		if (s_WasEspEnabled && !CVars.ESP)
+			Cheats::RestoreEspModifications();
+		s_WasEspEnabled = CVars.ESP;
 
 		if (CVars.TriggerBot) Cheats::TriggerBot();
-		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
+		Cheats::SetPlayerSpeed();
 		Cheats::ToggleInfAmmo();
 		if (CVars.AutoReload) Cheats::UpdateAutoReload();
 		Cheats::UpdateAutoHeal();
@@ -298,7 +318,7 @@ namespace
 		if (CVars.InstantArrest) Cheats::UpdateInstantArrest();
 		Cheats::UpdateThirdPerson();
 		Cheats::UpdateSpinBot();
-		if (CVars.LobbyWeapons) Cheats::UpdateLobbyWeapons();
+		Cheats::UpdateLobbyWeapons();
 		Cheats::UpdateNonLethalBullets();
 		Cheats::UpdateCustomPlayerName();
 		Cheats::UpdateCustomArmourSlots();
@@ -309,11 +329,11 @@ namespace
 		GameFrame++;
 	}
 
-	void TickGameThreadFrameCppCatch(bool bFromDrawHUD, FrameTiming& Timing)
+	void TickGameThreadFrameCppCatch(FrameTiming& Timing)
 	{
 		try
 		{
-			RunGameThreadCheats(bFromDrawHUD, false, Timing);
+			RunGameThreadCheats(Timing);
 		}
 		catch (...)
 		{
@@ -321,11 +341,11 @@ namespace
 		}
 	}
 
-	void SafeTickGameThreadFrame(bool bFromDrawHUD, FrameTiming& Timing)
+	void SafeTickGameThreadFrame(FrameTiming& Timing)
 	{
 		__try
 		{
-			TickGameThreadFrameCppCatch(bFromDrawHUD, Timing);
+			TickGameThreadFrameCppCatch(Timing);
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
@@ -415,14 +435,29 @@ namespace
 	}
 }
 
-void TickGameThreadFrame(bool bFromDrawHUD)
+void Cheats::RestoreBulletTimeOnGameThread()
 {
-	if (Cleaning.load())
+	if (!g_BulletTimeModified)
+		return;
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (LiveWorld && LiveWorld == g_BulletTimeWorld && LiveWorld->VTable && LiveWorld->K2_GetWorldSettings())
+	{
+		LiveWorld->K2_GetWorldSettings()->TimeDilation = g_SavedTimeDilation;
+		DX12::Log("[UnloadRestore][BulletTime] TimeDilation=%.3f", g_SavedTimeDilation);
+	}
+	g_BulletTimeModified = false;
+	g_BulletTimeWorld = nullptr;
+	g_SavedTimeDilation = 1.0f;
+}
+
+void TickGameThreadFrame()
+{
+	if (g_Unloading.load(std::memory_order_acquire) || Cleaning.load(std::memory_order_acquire))
 		return;
 
 	const double PerfT0 = QpcSeconds();
 	FrameTiming Timing{ PerfT0, PerfT0, PerfT0, 0.0 };
-	SafeTickGameThreadFrame(bFromDrawHUD, Timing);
+	SafeTickGameThreadFrame(Timing);
 }
 
 void TickOverlayFrame()
@@ -483,41 +518,46 @@ static void Cleanup(HMODULE hModule)
 
 	bool bCanUnloadModule = (hModule != nullptr);
 
-	// Save settings BEFORE tearing down runtime CVars (BulletTime / NetworkStabilizer) so toggles persist across reload/exit.
-	if (MiscSettings.ShouldAutoSave)
+	// 1. Save settings BEFORE tearing down runtime CVars so toggles persist across reload/exit.
+	if (MiscSettings.ShouldAutoSave && SettingsLoaded)
 		ConfigManager::SaveSettings();
 
-	// Reset BulletTime / NetworkStabilizer and unregister EOS P2P callbacks safely on the UE GameThread before setting Cleaning/disabling hooks
+	// 2. Freeze UI and tell all hooks to stop active mutations/interceptions and pass through.
+	GUI::ShowMenu = false;
+	g_Unloading.store(true, std::memory_order_release);
+
+	// 3. Synchronously execute full restoration on UE GameThread via hkProcessEvent.
+	if (g_MinHookInitialized)
 	{
-		const bool bResetBulletTime = CVars.BulletTime;
-		const bool bResetNetwork = CVars.NetworkStabilizer;
-		CVars.BulletTime = false;
-		CVars.NetworkStabilizer = false;
-		auto TeardownDone = std::make_shared<std::atomic<bool>>(false);
-		Cheats::EnqueueGameThreadAction([bResetBulletTime, bResetNetwork, TeardownDone]()
-		{
-			if (bResetBulletTime && !Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
-				GVars.World->K2_GetWorldSettings()->TimeDilation = 1.0f;
-			if (bResetNetwork)
-				Cheats::RestoreNetworkStabilizerNow();
-			Cheats::ShutdownEosP2P();
-			TeardownDone->store(true, std::memory_order_release);
-		});
+		g_TeardownDone.store(false, std::memory_order_release);
 		g_TeardownPending.store(true, std::memory_order_release);
+
 		int WaitMs = 0;
-		while (!TeardownDone->load(std::memory_order_acquire) && WaitMs < 1500)
+		while (!g_TeardownDone.load(std::memory_order_acquire) && WaitMs < 2000)
 		{
 			Sleep(15);
 			WaitMs += 15;
 		}
 		g_TeardownPending.store(false, std::memory_order_release);
-		DX12::Log("[Cleanup] GameThread teardown done=%d waitMs=%d eosNotifActive=%d",
-			(int)TeardownDone->load(std::memory_order_acquire), WaitMs, (int)Cheats::HasActiveEosNotifications());
+
+		const bool bDone = g_TeardownDone.load(std::memory_order_acquire);
+		DX12::Log("[Cleanup] GameThread full restore done=%d waitMs=%d eosNotifActive=%d eosNatInFlight=%d",
+			(int)bDone, WaitMs, (int)Cheats::HasActiveEosNotifications(), g_EosNatQueryInFlight.load(std::memory_order_acquire));
+
+		if (!bDone)
+		{
+			Cheats::RestoreExternalNetworkStateOnFallback();
+			Cheats::ClearPendingWorldQueues();
+		}
+	}
+	else
+	{
+		Cheats::RestoreExternalNetworkStateOnFallback();
+		Cheats::ClearPendingWorldQueues();
 	}
 
-	GUI::ShowMenu = false;
-	Cleaning.store(true);
-	Cheats::ClearPendingWorldQueues();
+	// 4. Enter final teardown state, reset runtime CVars, and stop overlay & background workers.
+	Cleaning.store(true, std::memory_order_release);
 
 	CVars.Aimbot = false;
 	CVars.ESP = false;
@@ -532,67 +572,83 @@ static void Cleanup(HMODULE hModule)
 	CVars.ThirdPerson = false;
 	CVars.SpinBot = false;
 	CVars.InfAmmo = false;
+	CVars.AutoReload = false;
+	CVars.BulletTime = false;
 	CVars.ForceOfficialScore = false;
 	CVars.LobbyWeapons = false;
 	CVars.NonLethalBullets = false;
 	CVars.KindGun = false;
+	CVars.CustomPlayerName = false;
 	CVars.CustomArmourSlots = false;
 	CVars.FullScoreOnKill = false;
+	CVars.NetworkStabilizer = false;
 
-	// Stop standalone overlay window & private D3D11/DirectComposition resources first
 	OverlayWindow::Stop();
 	Cheats::ShutdownNetworkGeoIpWorker();
 
-	// Only game-logic, ws2_32 & EOSSDK hooks remain (ProcessEvent / LobbyFiringRange / SteamPersonaName / GeoIP / EosP2P) — zero DXGI hooks!
-	MH_DisableHook(MH_ALL_HOOKS);
-
-	auto AreAllHooksDrained = []() -> bool
+	// 5. Disable, drain, remove ALL MinHook hooks and uninitialize MinHook.
+	if (g_MinHookInitialized)
 	{
-		return g_ProcessEventCount.load() == 0 &&
-			g_LobbyFiringRangeHookCount.load() == 0 &&
-			g_SteamNameHookCount.load() == 0 &&
-			g_WsSendHookCount.load() == 0 &&
-			g_EosP2PHookCount.load() == 0;
-	};
+		const MH_STATUS DisableStatus = MH_DisableHook(MH_ALL_HOOKS);
+		DX12::Log("[Cleanup] MH_DisableHook(ALL)=%d", (int)DisableStatus);
 
-	for (int attempt = 0; attempt < 2; attempt++)
-	{
-		int timeout = 120;
-		while (!AreAllHooksDrained() && timeout-- > 0)
-			Sleep(25);
-		Sleep(250);
-	}
+		auto AreAllHooksDrained = []() -> bool
+		{
+			return g_ProcessEventCount.load(std::memory_order_acquire) == 0 &&
+				g_LobbyFiringRangeHookCount.load(std::memory_order_acquire) == 0 &&
+				g_SteamNameHookCount.load(std::memory_order_acquire) == 0 &&
+				g_WsSendHookCount.load(std::memory_order_acquire) == 0 &&
+				g_EosP2PHookCount.load(std::memory_order_acquire) == 0;
+		};
 
-	if (!AreAllHooksDrained())
-	{
-		bCanUnloadModule = false;
-		DX12::Log("[Cleanup] hooks still in flight (pe=%d lobby=%d steam=%d ws=%d eos=%d); skipping FreeLibrary for safety",
-			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(), g_SteamNameHookCount.load(), g_WsSendHookCount.load(), g_EosP2PHookCount.load());
-	}
+		for (int attempt = 0; attempt < 2; ++attempt)
+		{
+			int timeout = 150;
+			while (!AreAllHooksDrained() && timeout-- > 0)
+				Sleep(20);
+			Sleep(150);
+			if (AreAllHooksDrained())
+				break;
+		}
 
-	if (bCanUnloadModule && Cheats::HasActiveEosNotifications())
-	{
-		bCanUnloadModule = false;
-		DX12::Log("[Cleanup] EOS notifications still active; skipping FreeLibrary for safety");
-	}
+		// Wait for any in-flight asynchronous EOS NAT completion callback before freeing DLL memory.
+		int NatWaitMs = 0;
+		while (g_EosNatQueryInFlight.load(std::memory_order_acquire) > 0 && NatWaitMs < 1500)
+		{
+			Sleep(20);
+			NatWaitMs += 20;
+		}
 
-	if (bCanUnloadModule)
-	{
-		// Grace period so threads that decremented counters finish returning from hook epilogues.
-		Sleep(200);
 		if (AreAllHooksDrained())
 		{
 			const MH_STATUS RemoveStatus = MH_RemoveHook(MH_ALL_HOOKS);
 			const MH_STATUS UninitStatus = MH_Uninitialize();
-			DX12::Log("[Cleanup] MH_RemoveHook=%d MH_Uninitialize=%d", (int)RemoveStatus, (int)UninitStatus);
+			g_MinHookInitialized = false;
+			DX12::Log("[Cleanup] MH_RemoveHook(ALL)=%d MH_Uninitialize=%d", (int)RemoveStatus, (int)UninitStatus);
 		}
 		else
 		{
 			bCanUnloadModule = false;
-			DX12::Log("[Cleanup] hooks became active during grace period; skipping FreeLibrary for safety");
+			DX12::Log("[Cleanup] hooks still in flight (pe=%d lobby=%d steam=%d ws=%d eos=%d); skipping FreeLibrary for safety",
+				g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(),
+				g_SteamNameHookCount.load(), g_WsSendHookCount.load(), g_EosP2PHookCount.load());
+		}
+
+		if (bCanUnloadModule && g_EosNatQueryInFlight.load(std::memory_order_acquire) > 0)
+		{
+			bCanUnloadModule = false;
+			DX12::Log("[Cleanup] EOS NAT query still in flight (%d); skipping FreeLibrary for safety",
+				g_EosNatQueryInFlight.load());
+		}
+
+		if (bCanUnloadModule && Cheats::HasActiveEosNotifications())
+		{
+			bCanUnloadModule = false;
+			DX12::Log("[Cleanup] EOS notifications still active; skipping FreeLibrary for safety");
 		}
 	}
 
+	// 6. Close unload event and free module (or pin as last-resort safety fallback).
 	if (g_UnloadEvent)
 	{
 		CloseHandle(g_UnloadEvent);
@@ -628,9 +684,6 @@ DWORD MainThread(HMODULE hModule)
 	MiscSettings.CurrentLanguage = Localization::CurrentLanguage;
 	DX12::Log("[Init] ConfigManager::LoadSettings done");
 
-	extern std::atomic<HMODULE> g_hModule;
-	g_hModule.store(hModule);
-
 	int Attempts = 0;
 
 	while (!UEngine::GetEngine() && Attempts < 50)
@@ -646,16 +699,19 @@ DWORD MainThread(HMODULE hModule)
 	{
 		printf("[ERROR] MinHook failed to init: %d", Status);
 		DX12::Log("[Init] MH_Initialize failed: %d", (int)Status);
-		Cleaning.store(true);
+		g_Unloading.store(true, std::memory_order_release);
+		Cleaning.store(true, std::memory_order_release);
 		Cleanup(hModule);
 		return 0;
 	}
+	g_MinHookInitialized = true;
 
 	if (!OverlayWindow::Start(hModule, TickOverlayFrame))
 	{
 		printf("[ERROR] Failed to initialize standalone overlay window.\n");
 		DX12::Log("[Init] OverlayWindow::Start failed");
-		Cleaning.store(true);
+		g_Unloading.store(true, std::memory_order_release);
+		Cleaning.store(true, std::memory_order_release);
 		Cleanup(hModule);
 		return 0;
 	}
@@ -685,19 +741,19 @@ DWORD MainThread(HMODULE hModule)
 
 	std::cout << "Cheat Injected\n";
 
-	while (!Cleaning.load())
+	while (!g_Unloading.load(std::memory_order_acquire) && !Cleaning.load(std::memory_order_acquire))
 	{
 		if (OverlayWindow::HasFailed())
 		{
 			DX12::Log("[Init] OverlayWindow failed during startup; triggering cleanup");
-			Cleaning.store(true);
+			g_Unloading.store(true, std::memory_order_release);
 			break;
 		}
 		if (g_UnloadEvent)
 		{
 			if (WaitForSingleObject(g_UnloadEvent, 100) == WAIT_OBJECT_0)
 			{
-				Cleaning.store(true);
+				g_Unloading.store(true, std::memory_order_release);
 				break;
 			}
 		}
