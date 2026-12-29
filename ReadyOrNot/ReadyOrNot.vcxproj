@@ -147,6 +147,7 @@
     <ClCompile Include="Cheats\ESP.cpp" />
     <ClCompile Include="Cheats\GodMode.cpp" />
     <ClCompile Include="Cheats\Misc.cpp" />
+    <ClCompile Include="Cheats\Network.cpp" />
     <ClCompile Include="Cheats\SilentAim.cpp" />
     <ClCompile Include="Config\ConfigManager.cpp" />
     <ClCompile Include="DLLMain.cpp" />

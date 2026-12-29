@@ -207,6 +207,13 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 			return;
 		}
 
+		if (CVars.NetworkStabilizer && NetworkSettings.HostDisconnectShield &&
+			Cheats::ShouldSuppressHostDisconnectEvent(Object, Function, Params))
+		{
+			bInsideHook = false;
+			return;
+		}
+
 		const bool bHasActions = g_HasPendingGameThreadActions.load(std::memory_order_acquire);
 		const bool bHasEvidence = g_HasPendingEvidence.load(std::memory_order_acquire);
 		const bool bHasArrests = g_HasPendingArrests.load(std::memory_order_acquire);

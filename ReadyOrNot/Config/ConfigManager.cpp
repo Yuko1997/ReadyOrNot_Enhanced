@@ -95,6 +95,29 @@ namespace
 		if (CVars.KindGun && CVars.NonLethalBullets)
 			CVars.NonLethalBullets = false;
 
+		SanitizeFloat(NetworkSettings.ConnectionTimeout, 30.0f, 600.0f, 180.0f);
+		SanitizeFloat(NetworkSettings.InitialConnectTimeout, 30.0f, 600.0f, 180.0f);
+		SanitizeFloat(NetworkSettings.KeepAliveTime, 0.1f, 2.0f, 0.25f);
+		if (NetworkSettings.MaxClientRate < 25000) NetworkSettings.MaxClientRate = 25000;
+		if (NetworkSettings.MaxClientRate > 500000) NetworkSettings.MaxClientRate = 500000;
+
+		SanitizeFloat(NetworkSettings.HudPosition.x, 0.0f, 7680.0f, 20.0f);
+		SanitizeFloat(NetworkSettings.HudPosition.y, 0.0f, 4320.0f, 20.0f);
+
+		std::string CleanCluster;
+		CleanCluster.reserve(4);
+		for (char c : TextVars.SteamRelayCluster)
+		{
+			const unsigned char uc = static_cast<unsigned char>(c);
+			if (std::isalnum(uc))
+			{
+				CleanCluster.push_back(static_cast<char>(std::tolower(uc)));
+				if (CleanCluster.size() >= 4)
+					break;
+			}
+		}
+		TextVars.SteamRelayCluster = std::move(CleanCluster);
+
 		const size_t MaxBoneNameLength = 64;
 		if (TextVars.AimbotBone.size() > MaxBoneNameLength) TextVars.AimbotBone = "Head";
 		if (TextVars.SilentAimBone.size() > MaxBoneNameLength) TextVars.SilentAimBone = "Head";
@@ -273,6 +296,22 @@ std::string SerializeSettings()
 	PUT_B("cvars", CustomArmourSlots, CVars.CustomArmourSlots);
 	PUT_I("cvars", ArmourSlots, CVars.ArmourSlots);
 	PUT_B("cvars", FullScoreOnKill, CVars.FullScoreOnKill);
+	PUT_B("cvars", NetworkStabilizer, CVars.NetworkStabilizer);
+
+	Out << "\n[network]\n";
+	PUT_F("network", ConnectionTimeout, NetworkSettings.ConnectionTimeout);
+	PUT_F("network", InitialConnectTimeout, NetworkSettings.InitialConnectTimeout);
+	PUT_F("network", KeepAliveTime, NetworkSettings.KeepAliveTime);
+	PUT_I("network", MaxClientRate, NetworkSettings.MaxClientRate);
+	PUT_B("network", DisableLocalTimeouts, NetworkSettings.DisableLocalTimeouts);
+	PUT_B("network", HighPingSmoothing, NetworkSettings.HighPingSmoothing);
+	PUT_B("network", ShowNetworkHUD, NetworkSettings.ShowNetworkHUD);
+	PUT_B("network", SteamForceIceP2P, NetworkSettings.SteamForceIceP2P);
+	PUT_B("network", SteamAutoBestRelay, NetworkSettings.SteamAutoBestRelay);
+	PUT_B("network", HostDisconnectShield, NetworkSettings.HostDisconnectShield);
+	PUT_B("network", EnableHostGeoIp, NetworkSettings.EnableHostGeoIp);
+	PUT_B("network", ShowHudPlayers, NetworkSettings.ShowHudPlayers);
+	PUT_V2("network", HudPosition, NetworkSettings.HudPosition);
 
 	Out << "\n[gui]\n";
 	PUT_I("gui", RefillLoadoutKey, static_cast<int>(GUI::RefillLoadoutKey));
@@ -286,6 +325,7 @@ std::string SerializeSettings()
 	PUT_S("text", DebugFunctionNameMustInclude, TextVars.DebugFunctionNameMustInclude);
 	PUT_S("text", DebugFunctionObjectMustInclude, TextVars.DebugFunctionObjectMustInclude);
 	PUT_S("text", CustomPlayerName, TextVars.CustomPlayerName);
+	PUT_S("text", SteamRelayCluster, TextVars.SteamRelayCluster);
 
 #undef PUT_B
 #undef PUT_I
@@ -507,6 +547,21 @@ void ConfigManager::LoadSettings()
 	GetBool("cvars.CustomArmourSlots", CVars.CustomArmourSlots);
 	GetInt("cvars.ArmourSlots", CVars.ArmourSlots);
 	GetBool("cvars.FullScoreOnKill", CVars.FullScoreOnKill);
+	GetBool("cvars.NetworkStabilizer", CVars.NetworkStabilizer);
+
+	GetFloat("network.ConnectionTimeout", NetworkSettings.ConnectionTimeout);
+	GetFloat("network.InitialConnectTimeout", NetworkSettings.InitialConnectTimeout);
+	GetFloat("network.KeepAliveTime", NetworkSettings.KeepAliveTime);
+	GetInt("network.MaxClientRate", NetworkSettings.MaxClientRate);
+	GetBool("network.DisableLocalTimeouts", NetworkSettings.DisableLocalTimeouts);
+	GetBool("network.HighPingSmoothing", NetworkSettings.HighPingSmoothing);
+	GetBool("network.ShowNetworkHUD", NetworkSettings.ShowNetworkHUD);
+	GetBool("network.SteamForceIceP2P", NetworkSettings.SteamForceIceP2P);
+	GetBool("network.SteamAutoBestRelay", NetworkSettings.SteamAutoBestRelay);
+	GetBool("network.HostDisconnectShield", NetworkSettings.HostDisconnectShield);
+	GetBool("network.EnableHostGeoIp", NetworkSettings.EnableHostGeoIp);
+	GetBool("network.ShowHudPlayers", NetworkSettings.ShowHudPlayers);
+	GetVec2("network.HudPosition", NetworkSettings.HudPosition);
 
 	int RefillKey = static_cast<int>(GUI::RefillLoadoutKey);
 	GetInt("gui.RefillLoadoutKey", RefillKey);
@@ -529,6 +584,7 @@ void ConfigManager::LoadSettings()
 	GetString("text.DebugFunctionNameMustInclude", TextVars.DebugFunctionNameMustInclude);
 	GetString("text.DebugFunctionObjectMustInclude", TextVars.DebugFunctionObjectMustInclude);
 	GetString("text.CustomPlayerName", TextVars.CustomPlayerName);
+	GetString("text.SteamRelayCluster", TextVars.SteamRelayCluster);
 
 	SanitizeSettings();
 	Localization::CurrentLanguage = MiscSettings.CurrentLanguage;

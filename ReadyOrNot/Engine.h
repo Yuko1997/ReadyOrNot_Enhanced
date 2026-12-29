@@ -20,5 +20,6 @@ struct Hooks
 	static bool HookProcessEvent();
 	static bool HookLobbyFiringRange();
 	static bool HookSteamPersonaName();
+	static bool HookNetworkGeoIp();
 	static std::string GetOriginalSteamPersonaName();
 };

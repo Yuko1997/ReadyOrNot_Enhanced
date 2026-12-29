@@ -49,6 +49,9 @@
     <ClCompile Include="Misc.cpp">
       <Filter>Source Files\Cheats</Filter>
     </ClCompile>
+    <ClCompile Include="Cheats\Network.cpp">
+      <Filter>Source Files\Cheats</Filter>
+    </ClCompile>
     <ClCompile Include="Aimbot.cpp">
       <Filter>Source Files\Cheats</Filter>
     </ClCompile>

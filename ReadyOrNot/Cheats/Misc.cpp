@@ -19,6 +19,7 @@ namespace
 	std::atomic<bool> g_InfAmmoPending{ false };
 	uint64_t g_LastClientAddMagMs = 0;
 	uint64_t g_LastAutoHealMs = 0;
+	uint64_t g_LastAutoHealRpcMs = 0;
 	UCharacterHealthComponent* g_AutoHealSavedComp = nullptr;
 	bool g_AutoHealUnlimitedApplied = false;
 	uint64_t g_LastInstantToolPollMs = 0;
@@ -840,6 +841,7 @@ void Cheats::ClearPendingWorldQueues()
 		g_InfAmmoPending.store(false, std::memory_order_release);
 		g_LastClientAddMagMs = 0;
 		g_LastAutoHealMs = 0;
+		g_LastAutoHealRpcMs = 0;
 		g_AutoHealSavedComp = nullptr;
 		g_AutoHealUnlimitedApplied = false;
 		g_LastInstantToolPollMs = 0;
@@ -910,6 +912,7 @@ void Cheats::ClearPendingWorldQueues()
 		g_LastCustomNameAttemptMs = 0;
 	}
 	g_CanDrawReticle.store(false, std::memory_order_relaxed);
+	Cheats::ResetNetworkStabilizerWorldState();
 	Cheats::ClearEspSnapshot();
 }
 
@@ -1223,6 +1226,7 @@ namespace
 	}
 
 	bool SafeAutoHealTickRaw(AReadyOrNotCharacter* LocalChar, bool bEnabled, bool bHasAuthority,
+		uint64_t NowMs, uint64_t LastRpcMs,
 		int32* OutRpcCount, uint8* OutStatus, float* OutHp, float* OutMaxHp, int32* OutUnlim)
 	{
 		if (OutRpcCount) *OutRpcCount = 0;
@@ -1254,6 +1258,27 @@ namespace
 
 			if (bEnabled)
 			{
+				const float MissingHp = Health->MaxResource - Health->Resource;
+				ELimbType DummyLimb = ELimbType::LT_None;
+				const bool bLimbNeedsFix = Health->IsAnyLimbBelowFullHealth(&DummyLimb) || Health->IsAnyLimbBroken(&DummyLimb);
+				const bool bNeedsStatusFix = (CurStatus != EPlayerHealthStatus::HS_Healthy &&
+					CurStatus != EPlayerHealthStatus::HS_Dead &&
+					CurStatus != EPlayerHealthStatus::HS_NotAvailable);
+				const bool bNeedsReviveFix = (Health->MaxRevives > 0 && Health->RemainingRevives < Health->MaxRevives);
+				const bool bNeedsHpFix = (MissingHp >= 1.0f);
+
+				// Throttle client RPCs so high-latency connections do not flood the reliable channel while waiting for replication.
+				if (!bHasAuthority && (bNeedsHpFix || bLimbNeedsFix || bNeedsStatusFix || bNeedsReviveFix))
+				{
+					const bool bUrgent = (MissingHp >= 10.0f) || (Health->MaxResource > 0.0f && Health->Resource < Health->MaxResource * 0.7f) || bLimbNeedsFix;
+					const uint64_t CooldownMs = bUrgent ? 150 : 350;
+					if (LastRpcMs != 0 && (NowMs - LastRpcMs) < CooldownMs)
+					{
+						if (OutRpcCount) *OutRpcCount = 0;
+						return true;
+					}
+				}
+
 				// Only Host may call Server_SetUnlimitedResource; never send Server_SetMaxResource/Server_SetMaxLimbHealth
 				// with out-of-range values as a Client or UE5 NetValidate immediately kicks the player.
 				if (bHasAuthority && (!g_AutoHealUnlimitedApplied || Health->bUnlimited == 0))
@@ -1263,29 +1288,26 @@ namespace
 					++Rpcs;
 				}
 
-				if (!Health->IsFullResource())
+				if (bNeedsHpFix)
 				{
 					Health->Server_SetCurrentResourceToMax();
 					++Rpcs;
 				}
 
-				ELimbType DummyLimb = ELimbType::LT_None;
-				if (Health->IsAnyLimbBelowFullHealth(&DummyLimb) || Health->IsAnyLimbBroken(&DummyLimb))
+				if (bLimbNeedsFix)
 				{
 					Health->Server_ResetAllLimbHealth();
 					Health->Server_ResetAllLimbTickets();
 					Rpcs += 2;
 				}
 
-				if (CurStatus != EPlayerHealthStatus::HS_Healthy &&
-					CurStatus != EPlayerHealthStatus::HS_Dead &&
-					CurStatus != EPlayerHealthStatus::HS_NotAvailable)
+				if (bNeedsStatusFix)
 				{
 					Health->Server_SetHealthStatus(EPlayerHealthStatus::HS_Healthy);
 					++Rpcs;
 				}
 
-				if (Health->MaxRevives > 0 && Health->RemainingRevives < Health->MaxRevives)
+				if (bNeedsReviveFix)
 				{
 					Health->Server_ResetRevives();
 					Health->Server_ResetReviveHealth();
@@ -1349,8 +1371,9 @@ void Cheats::UpdateAutoHeal()
 	float Hp = 0.0f;
 	float MaxHp = 0.0f;
 	int32 Unlim = 0;
-	if (SafeAutoHealTickRaw(GVars.ReadyOrNotChar, CVars.AutoHeal, bAuth, &RpcCount, &Status, &Hp, &MaxHp, &Unlim) && RpcCount > 0)
+	if (SafeAutoHealTickRaw(GVars.ReadyOrNotChar, CVars.AutoHeal, bAuth, NowMs, g_LastAutoHealRpcMs, &RpcCount, &Status, &Hp, &MaxHp, &Unlim) && RpcCount > 0)
 	{
+		g_LastAutoHealRpcMs = NowMs;
 		DX12::Log("[AutoHeal] rpcs=%d auth=%d hp=%.1f/%.1f unlim=%d status=%u",
 			RpcCount, (int)bAuth, Hp, MaxHp, Unlim, (unsigned)Status);
 	}
@@ -2410,6 +2433,163 @@ void Cheats::ArrestAll(ETeam Team)
 		(int)Team, (int)bHasAuthority, (void*)SafeFindScoringManager(), QueuedCount, WaitScoreCount);
 }
 
+void Cheats::ArrestVIP()
+{
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World || !GVars.PlayerController ||
+		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) || !GVars.GameState)
+		return;
+
+	const bool bHasAuthority = GVars.PlayerController->HasAuthority();
+
+	std::vector<FName> SuspectVipTags;
+	std::vector<FName> CivilianVipTags;
+
+	auto AddUniqueTag = [](std::vector<FName>& List, const FName& Tag)
+	{
+		if (Tag.ComparisonIndex == 0)
+			return;
+		for (const FName& Existing : List)
+		{
+			if (Existing == Tag)
+				return;
+		}
+		List.push_back(Tag);
+	};
+
+	auto ActorMatchesAnyTag = [](AActor* Actor, const std::vector<FName>& Tags) -> bool
+	{
+		if (!Actor || Tags.empty())
+			return false;
+		const int32 NumTags = Actor->Tags.Num();
+		for (int32 t = 0; t < NumTags; ++t)
+		{
+			const FName ActorTag = Actor->Tags[t];
+			for (const FName& TargetTag : Tags)
+			{
+				if (ActorTag == TargetTag)
+					return true;
+			}
+		}
+		return false;
+	};
+
+	const TArray<AObjective*> Objectives = GVars.GameState->MissionObjectives;
+	for (int32 i = 0; i < Objectives.Num(); ++i)
+	{
+		AObjective* Obj = Objectives[i];
+		if (!Obj || !Utils::IsValidActor(Obj))
+			continue;
+
+		if (Obj->IsA(ANeutralizeSuspectByTag::StaticClass()))
+		{
+			auto* NeutObj = static_cast<ANeutralizeSuspectByTag*>(Obj);
+			AddUniqueTag(SuspectVipTags, NeutObj->SuspectTag);
+		}
+		else if (Obj->IsA(ARescueCivilianByTag::StaticClass()))
+		{
+			auto* RescueObj = static_cast<ARescueCivilianByTag*>(Obj);
+			AddUniqueTag(CivilianVipTags, RescueObj->CivilianTag);
+		}
+	}
+
+	for (const FName& CachedTag : Utils::CachedSuspectTagNames)
+		AddUniqueTag(SuspectVipTags, CachedTag);
+
+	if (SuspectVipTags.empty() && CivilianVipTags.empty())
+	{
+		DX12::Log("[ArrestVIP] no VIP objective tags found in current mission");
+		return;
+	}
+
+	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
+	if (Actors.empty())
+		return;
+
+	const uint64_t NowMs = GetTickCount64();
+	int QueuedCount = 0;
+	int WaitScoreCount = 0;
+	std::vector<PendingArrestEntry> ToQueue;
+
+	for (AActor* Actor : Actors)
+	{
+		if (!Actor || !Utils::IsValidActor(Actor) || Actor == GVars.ReadyOrNotChar)
+			continue;
+
+		const bool bIsSuspectVip = Actor->IsA(ASuspectCharacter::StaticClass()) && ActorMatchesAnyTag(Actor, SuspectVipTags);
+		const bool bIsCivilianVip = Actor->IsA(ACivilianCharacter::StaticClass()) && ActorMatchesAnyTag(Actor, CivilianVipTags);
+		if (!bIsSuspectVip && !bIsCivilianVip)
+			continue;
+
+		AReadyOrNotCharacter* Char = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
+		if (!Char || !Char->VTable)
+			continue;
+
+		if (Char->IsDeadOrUnconscious() || Char->IsIncapacitated())
+		{
+			if (!Char->HasBeenReported())
+				SafeReportToTOC(GVars.ReadyOrNotChar, Char);
+			continue;
+		}
+
+		if (Char->IsArrested())
+		{
+			if (bHasAuthority && Char->IsA(ACyberneticCharacter::StaticClass()))
+				SafeEnsureLiveArrestScore(static_cast<ACyberneticCharacter*>(Char));
+			if (!Char->HasBeenReported())
+				SafeReportToTOC(GVars.ReadyOrNotChar, Char);
+			continue;
+		}
+
+		bool bWaitForScoring = false;
+		if (bHasAuthority && Char->IsA(ACyberneticCharacter::StaticClass()))
+		{
+			ACyberneticCharacter* CyberChar = static_cast<ACyberneticCharacter*>(Char);
+			if (!HasInitializedScoringBonuses(CyberChar))
+			{
+				SafeSurrenderCharacter(CyberChar);
+				bWaitForScoring = true;
+				++WaitScoreCount;
+			}
+		}
+
+		ToQueue.push_back({ Char, NowMs, bWaitForScoring });
+		++QueuedCount;
+	}
+
+	if (!ToQueue.empty())
+	{
+		std::lock_guard<std::mutex> Lock(g_PendingArrestMutex);
+		if (g_PendingArrestWorld != GVars.World)
+		{
+			g_PendingArrests.clear();
+			g_PendingArrestWorld = GVars.World;
+		}
+
+		for (const PendingArrestEntry& Entry : ToQueue)
+		{
+			bool bExists = false;
+			for (PendingArrestEntry& Existing : g_PendingArrests)
+			{
+				if (Existing.Target == Entry.Target)
+				{
+					Existing.bWaitForScoring = Existing.bWaitForScoring && Entry.bWaitForScoring;
+					bExists = true;
+					break;
+				}
+			}
+			if (!bExists)
+				g_PendingArrests.push_back(Entry);
+		}
+
+		g_LastPendingArrestCheckMs = 0;
+		g_HasPendingArrests.store(!g_PendingArrests.empty(), std::memory_order_release);
+	}
+
+	DX12::Log("[ArrestVIP] suspectTags=%zu civTags=%zu auth=%d queued=%d waitScore=%d",
+		SuspectVipTags.size(), CivilianVipTags.size(), (int)bHasAuthority, QueuedCount, WaitScoreCount);
+}
+
 void Cheats::TickPendingArrests()
 {
 	AReadyOrNotCharacter* TargetToArrest = nullptr;
@@ -3157,6 +3337,8 @@ void Cheats::RenderEnabledOptions()
 		ImGui::TextColored(Color, Localization::T("AIMBOT"));
 	if (CVars.ESP)
 		ImGui::TextColored(Color, Localization::T("ESP"));
+	if (CVars.NetworkStabilizer)
+		ImGui::TextColored(Color, Localization::T("NETWORK_STABILIZER"));
 	if (CVars.SpeedEnabled)
 		ImGui::TextColored(Color, Localization::T("SPEED_X_1F"), CVars.Speed);
 	if (CVars.SilentAim)

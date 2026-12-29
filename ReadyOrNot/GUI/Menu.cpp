@@ -377,6 +377,10 @@ void GUI::RenderMenu()
 			if (ImGui::Button(Localization::T("ARREST_ALL_CIVILIANS")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::ArrestAll(ETeam::TEAM_CIVILIAN); });
 
+			if (ImGui::Button(Localization::T("ARREST_VIP")))
+				Cheats::EnqueueGameThreadAction([]() { Cheats::ArrestVIP(); });
+			AddDefaultTooltip(Localization::T("ARREST_VIP_TOOLTIP"));
+
 			if (ImGui::Button(Localization::T("COLLECT_ALL_EVIDENCE")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::GetAllEvidence(); });
 			AddDefaultTooltip(Localization::T("COLLECT_ALL_EVIDENCE_TOOLTIP"));
@@ -401,6 +405,257 @@ void GUI::RenderMenu()
 
 			ImGui::Checkbox(Localization::T("LOBBY_WEAPONS"), &CVars.LobbyWeapons);
 			AddDefaultTooltip(Localization::T("LOBBY_WEAPONS_TOOLTIP"));
+
+			ImGui::EndTabItem();
+		}
+
+		if (ImGui::BeginTabItem(Localization::T("TAB_NETWORK")))
+		{
+			if (ImGui::Checkbox(Localization::T("NETWORK_STABILIZER"), &CVars.NetworkStabilizer) && MiscSettings.ShouldAutoSave)
+				ConfigManager::SaveSettings();
+			AddDefaultTooltip(Localization::T("NETWORK_STABILIZER_TOOLTIP"));
+
+			if (ImGui::Button(Localization::T("NET_PRESET_GLOBAL")))
+			{
+				NetworkSettings.ConnectionTimeout = 180.0f;
+				NetworkSettings.InitialConnectTimeout = 180.0f;
+				NetworkSettings.KeepAliveTime = 0.25f;
+				NetworkSettings.MaxClientRate = 150000;
+				NetworkSettings.HighPingSmoothing = true;
+				NetworkSettings.DisableLocalTimeouts = false;
+			}
+			ImGui::SameLine();
+			if (ImGui::Button(Localization::T("NET_PRESET_EXTREME")))
+			{
+				NetworkSettings.ConnectionTimeout = 300.0f;
+				NetworkSettings.InitialConnectTimeout = 300.0f;
+				NetworkSettings.KeepAliveTime = 0.15f;
+				NetworkSettings.MaxClientRate = 200000;
+				NetworkSettings.HighPingSmoothing = true;
+				NetworkSettings.DisableLocalTimeouts = true;
+			}
+
+			ImGui::Separator();
+
+			ImGui::SliderFloat(Localization::T("NET_CONNECTION_TIMEOUT"), &NetworkSettings.ConnectionTimeout, 30.0f, 600.0f, "%.0f s");
+			ImGui::SliderFloat(Localization::T("NET_INITIAL_CONNECT_TIMEOUT"), &NetworkSettings.InitialConnectTimeout, 30.0f, 600.0f, "%.0f s");
+			ImGui::SliderFloat(Localization::T("NET_KEEPALIVE_INTERVAL"), &NetworkSettings.KeepAliveTime, 0.10f, 2.00f, "%.2f s");
+
+			float MaxRateKB = NetworkSettings.MaxClientRate / 1000.0f;
+			if (ImGui::SliderFloat(Localization::T("NET_MAX_CLIENT_RATE"), &MaxRateKB, 25.0f, 500.0f, "%.0f KB/s"))
+			{
+				NetworkSettings.MaxClientRate = static_cast<int>(MaxRateKB * 1000.0f + 0.5f);
+			}
+
+			ImGui::Checkbox(Localization::T("NET_HIGH_PING_SMOOTHING"), &NetworkSettings.HighPingSmoothing);
+			AddDefaultTooltip(Localization::T("NET_HIGH_PING_SMOOTHING_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("NET_DISABLE_LOCAL_TIMEOUTS"), &NetworkSettings.DisableLocalTimeouts);
+			AddDefaultTooltip(Localization::T("NET_DISABLE_LOCAL_TIMEOUTS_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("NET_HOST_SHIELD"), &NetworkSettings.HostDisconnectShield);
+			AddDefaultTooltip(Localization::T("NET_HOST_SHIELD_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("NET_ENABLE_HOST_GEOIP"), &NetworkSettings.EnableHostGeoIp);
+			AddDefaultTooltip(Localization::T("NET_ENABLE_HOST_GEOIP_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("NET_SHOW_HUD"), &NetworkSettings.ShowNetworkHUD);
+			if (NetworkSettings.ShowNetworkHUD)
+			{
+				ImGui::Checkbox(Localization::T("NET_HUD_SHOW_PLAYERS"), &NetworkSettings.ShowHudPlayers);
+				ImGui::DragFloat2(Localization::T("NET_HUD_POSITION"), (float*)&NetworkSettings.HudPosition, 2.0f, 0.0f, 3840.0f, "%.0f");
+				ImGui::SameLine();
+				if (ImGui::Button(Localization::T("NET_HUD_RESET_POS")))
+					NetworkSettings.HudPosition = ImVec2(20.0f, 20.0f);
+			}
+
+			const NetworkTelemetrySnapshot Snap = Cheats::GetNetworkTelemetrySnapshot();
+
+			ImGui::SeparatorText(Localization::T("NET_STEAM_P2P_SECTION"));
+			ImGui::Checkbox(Localization::T("NET_STEAM_FORCE_ICE"), &NetworkSettings.SteamForceIceP2P);
+			AddDefaultTooltip(Localization::T("NET_STEAM_FORCE_ICE_TOOLTIP"));
+
+			ImGui::Checkbox(Localization::T("NET_STEAM_AUTO_BEST_RELAY"), &NetworkSettings.SteamAutoBestRelay);
+			AddDefaultTooltip(Localization::T("NET_STEAM_AUTO_BEST_RELAY_TOOLTIP"));
+
+			const char* CurrentClusterPreview = TextVars.SteamRelayCluster.empty()
+				? Localization::T("NET_STEAM_AUTO_CLUSTER")
+				: TextVars.SteamRelayCluster.c_str();
+			if (ImGui::BeginCombo(Localization::T("NET_STEAM_RELAY_CLUSTER"), CurrentClusterPreview))
+			{
+				const bool bIsAuto = TextVars.SteamRelayCluster.empty();
+				if (ImGui::Selectable(Localization::T("NET_STEAM_AUTO_CLUSTER"), bIsAuto))
+				{
+					TextVars.SteamRelayCluster.clear();
+				}
+				if (bIsAuto)
+					ImGui::SetItemDefaultFocus();
+
+				for (const auto& Pop : Snap.TopSteamPops)
+				{
+					char ItemLabel[64] = {};
+					snprintf(ItemLabel, sizeof(ItemLabel), "%s (%d ms)", Pop.Code.c_str(), Pop.PingMs);
+					const bool bSelected = (TextVars.SteamRelayCluster == Pop.Code);
+					if (ImGui::Selectable(ItemLabel, bSelected))
+					{
+						TextVars.SteamRelayCluster = Pop.Code;
+						NetworkSettings.SteamAutoBestRelay = false;
+					}
+					if (bSelected)
+						ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
+			}
+
+			if (ImGui::Button(Localization::T("NET_STEAM_REFRESH_POPS")))
+				Cheats::RefreshSteamPopPings();
+			ImGui::SameLine();
+			if (ImGui::Button(Localization::T("NET_STEAM_RESET_AUTO")))
+			{
+				TextVars.SteamRelayCluster.clear();
+				NetworkSettings.SteamAutoBestRelay = false;
+			}
+
+			if (!Snap.bSteamUtilsAvailable)
+			{
+				ImGui::TextColored(ImVec4(0.75f, 0.75f, 0.75f, 1.0f), "%s: %s",
+					Localization::T("NET_STEAM_SDR_STATUS"),
+					Localization::T("NET_STEAM_UNAVAILABLE"));
+			}
+			else
+			{
+				const char* SdrStatusText = (Snap.SteamRelayStatus >= 100)
+					? Localization::T("NET_STEAM_READY")
+					: Localization::T("NET_STEAM_PROBING");
+				const char* ActiveClusterText = Snap.ActiveSteamRelayCluster.empty()
+					? Localization::T("NET_STEAM_AUTO_CLUSTER")
+					: Snap.ActiveSteamRelayCluster.c_str();
+				ImGui::Text("%s: %s | %s: %s",
+					Localization::T("NET_STEAM_SDR_STATUS"), SdrStatusText,
+					Localization::T("NET_STEAM_ACTIVE_CLUSTER"), ActiveClusterText);
+
+				const size_t ShowCount = (Snap.TopSteamPops.size() < 6) ? Snap.TopSteamPops.size() : 6;
+				if (ShowCount > 0)
+				{
+					ImGui::TextUnformatted(Localization::T("NET_STEAM_TOP_POPS"));
+					for (size_t i = 0; i < ShowCount; ++i)
+					{
+						if (i > 0)
+							ImGui::SameLine();
+						const auto& Pop = Snap.TopSteamPops[i];
+						char BtnLabel[48] = {};
+						snprintf(BtnLabel, sizeof(BtnLabel), "%s %dms", Pop.Code.c_str(), Pop.PingMs);
+						ImVec4 BtnColor = ImVec4(0.2f, 0.65f, 0.3f, 0.85f);
+						if (Pop.PingMs >= 150)
+							BtnColor = ImVec4(0.75f, 0.25f, 0.25f, 0.85f);
+						else if (Pop.PingMs >= 80)
+							BtnColor = ImVec4(0.75f, 0.6f, 0.15f, 0.85f);
+
+						ImGui::PushStyleColor(ImGuiCol_Button, BtnColor);
+						if (ImGui::SmallButton(BtnLabel))
+						{
+							TextVars.SteamRelayCluster = Pop.Code;
+							NetworkSettings.SteamAutoBestRelay = false;
+						}
+						ImGui::PopStyleColor();
+					}
+				}
+			}
+
+			ImGui::SeparatorText(Localization::T("NET_DIAGNOSTICS"));
+			if (!Snap.bHasNetDriver)
+			{
+				ImGui::TextColored(ImVec4(0.75f, 0.75f, 0.75f, 1.0f), "%s", Localization::T("NET_STATUS_OFFLINE"));
+			}
+			else
+			{
+				const char* RoleText = Snap.bIsClient ? Localization::T("NET_ROLE_CLIENT") :
+					(Snap.bIsHost ? Localization::T("NET_ROLE_HOST") : Localization::T("NET_ROLE_UNKNOWN"));
+
+				ImGui::Text("%s: %s", Localization::T("NET_DRIVER"), Snap.DriverClassName.c_str());
+				if (Snap.bIsHost)
+					ImGui::Text("%s: %s (%d)", Localization::T("NET_ROLE"), RoleText, Snap.ClientCount);
+				else
+					ImGui::Text("%s: %s", Localization::T("NET_ROLE"), RoleText);
+
+				ImVec4 PingColor = ImVec4(0.3f, 1.0f, 0.3f, 1.0f);
+				if (Snap.PingMs >= 200.0f)
+					PingColor = ImVec4(1.0f, 0.3f, 0.3f, 1.0f);
+				else if (Snap.PingMs >= 100.0f)
+					PingColor = ImVec4(1.0f, 0.85f, 0.2f, 1.0f);
+				ImGui::TextColored(PingColor, "%s: %.0f ms", Localization::T("NET_PING"), Snap.PingMs);
+
+				ImGui::Text("%s: %d%% (%d) / %d%% (%d)",
+					Localization::T("NET_PACKET_LOSS"),
+					Snap.InLossPct, Snap.InLostPackets,
+					Snap.OutLossPct, Snap.OutLostPackets);
+
+				ImGui::Text("%s: %.1f KB/s", Localization::T("NET_SPEED"), Snap.CurrentNetSpeed / 1000.0f);
+				ImGui::Text("%s: %.0f s / %.0f s | %s: %.2f s",
+					Localization::T("NET_ACTIVE_TIMEOUTS"),
+					Snap.ActiveConnectionTimeout,
+					Snap.ActiveInitialConnectTimeout,
+					Localization::T("NET_ACTIVE_KEEPALIVE"),
+					Snap.ActiveKeepAliveTime);
+
+				if (Snap.bStabilizerApplied)
+					ImGui::TextColored(ImVec4(0.25f, 1.0f, 0.55f, 1.0f), "%s (%d)", Localization::T("NET_BADGE_ACTIVE"), Snap.PatchedDrivers);
+				else
+					ImGui::TextColored(ImVec4(0.75f, 0.75f, 0.75f, 1.0f), "%s", Localization::T("NET_BADGE_STANDBY"));
+
+				if (Snap.HostShieldBlockedCount > 0)
+				{
+					ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "%s: %d (%s)",
+						Localization::T("NET_HOST_SHIELD_BLOCKED"),
+						Snap.HostShieldBlockedCount,
+						Snap.LastShieldedEvent.c_str());
+				}
+
+				if (Snap.bIsClient)
+				{
+					if (!Snap.EosHostRegion.empty())
+					{
+						ImGui::Text("%s: %s", Localization::T("NET_EOS_REGION"), Snap.EosHostRegion.c_str());
+					}
+
+					if (NetworkSettings.EnableHostGeoIp)
+					{
+						if (!Snap.HostIp.empty())
+						{
+							if (!Snap.HostCountry.empty())
+							{
+								const char* LinkType = Snap.bHostIpLikelyRelay
+									? Localization::T("NET_LINK_RELAY")
+									: Localization::T("NET_LINK_DIRECT");
+								if (!Snap.HostCity.empty())
+									ImGui::Text("%s: %s / %s (%s) %s", Localization::T("NET_HOST_LOCATION"), Snap.HostCountry.c_str(), Snap.HostCity.c_str(), Snap.HostCountryCode.c_str(), LinkType);
+								else
+									ImGui::Text("%s: %s (%s) %s", Localization::T("NET_HOST_LOCATION"), Snap.HostCountry.c_str(), Snap.HostCountryCode.c_str(), LinkType);
+
+								if (!Snap.HostIsp.empty())
+									ImGui::Text("%s: %s", Localization::T("NET_HOST_ISP"), Snap.HostIsp.c_str());
+								ImGui::Text("%s: %s:%u", Localization::T("NET_HOST_IP"), Snap.HostIp.c_str(), static_cast<unsigned>(Snap.HostPort));
+							}
+							else if (Snap.bHostGeoPending)
+							{
+								ImGui::Text("%s: %s:%u (%s)", Localization::T("NET_HOST_LOCATION"), Snap.HostIp.c_str(), static_cast<unsigned>(Snap.HostPort), Localization::T("NET_GEO_PENDING"));
+							}
+							else
+							{
+								ImGui::Text("%s: %s:%u", Localization::T("NET_HOST_IP"), Snap.HostIp.c_str(), static_cast<unsigned>(Snap.HostPort));
+							}
+						}
+						else
+						{
+							ImGui::TextColored(ImVec4(0.75f, 0.75f, 0.75f, 1.0f), "%s: %s", Localization::T("NET_HOST_LOCATION"), Localization::T("NET_GEO_WAITING_PEER"));
+						}
+					}
+
+					const ImVec4 SilenceColor = (Snap.HostSilenceSeconds >= 8.0f) ? ImVec4(1.0f, 0.25f, 0.25f, 1.0f) :
+						(Snap.HostSilenceSeconds >= 2.0f ? ImVec4(1.0f, 0.85f, 0.2f, 1.0f) : ImVec4(0.6f, 0.9f, 0.6f, 1.0f));
+					ImGui::TextColored(SilenceColor, "%s: %.1f s", Localization::T("NET_HOST_SILENCE"), Snap.HostSilenceSeconds);
+				}
+			}
 
 			ImGui::EndTabItem();
 		}

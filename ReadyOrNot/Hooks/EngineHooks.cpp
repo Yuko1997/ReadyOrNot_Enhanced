@@ -11,6 +11,7 @@ extern bool SettingsLoaded;
 extern std::atomic<int> g_ProcessEventCount;
 extern std::atomic<int> g_LobbyFiringRangeHookCount;
 extern std::atomic<int> g_SteamNameHookCount;
+extern std::atomic<int> g_WsSendHookCount;
 extern std::atomic<bool> Cleaning;
 
 namespace
@@ -231,6 +232,9 @@ namespace
 			GraceUntilMs = NowMs + 1500;
 		}
 
+		// Keep NetworkStabilizer active even during loading/travel so InitialConnectTimeout and KeepAliveTime stay patched.
+		Cheats::UpdateNetworkStabilizer();
+
 		const bool bGraceActive = (GraceUntilMs != 0 && NowMs < GraceUntilMs);
 		if (!GVars.World || !GVars.Level || bGraceActive || bCurLoading)
 		{
@@ -353,6 +357,7 @@ namespace
 		Timing.T1 = QpcSeconds();
 
 		GUI::RenderMenu();
+		Cheats::RenderNetworkHUD();
 		Timing.T2 = QpcSeconds();
 		if (bTrace) DX12::Log("[frame %d] menu done", TraceFrame);
 
@@ -476,16 +481,25 @@ static void Cleanup(HMODULE hModule)
 
 	bool bCanUnloadModule = (hModule != nullptr);
 
-	// Reset BulletTime safely on the UE GameThread before setting Cleaning/disabling hooks
-	if (CVars.BulletTime)
+	// Save settings BEFORE tearing down runtime CVars (BulletTime / NetworkStabilizer) so toggles persist across reload/exit.
+	if (MiscSettings.ShouldAutoSave)
+		ConfigManager::SaveSettings();
+
+	// Reset BulletTime / NetworkStabilizer safely on the UE GameThread before setting Cleaning/disabling hooks
+	if (CVars.BulletTime || CVars.NetworkStabilizer)
 	{
+		const bool bResetBulletTime = CVars.BulletTime;
+		const bool bResetNetwork = CVars.NetworkStabilizer;
 		CVars.BulletTime = false;
-		if (!Utils::bIsLoading)
+		CVars.NetworkStabilizer = false;
+		if (!Utils::bIsLoading || bResetNetwork)
 		{
-			Cheats::EnqueueGameThreadAction([]()
+			Cheats::EnqueueGameThreadAction([bResetBulletTime, bResetNetwork]()
 			{
-				if (!Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
+				if (bResetBulletTime && !Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
 					GVars.World->K2_GetWorldSettings()->TimeDilation = 1.0f;
+				if (bResetNetwork)
+					Cheats::RestoreNetworkStabilizerNow();
 			});
 			Sleep(50);
 		}
@@ -494,8 +508,6 @@ static void Cleanup(HMODULE hModule)
 	GUI::ShowMenu = false;
 	Cleaning.store(true);
 	Cheats::ClearPendingWorldQueues();
-
-	ConfigManager::SaveSettings();
 
 	CVars.Aimbot = false;
 	CVars.ESP = false;
@@ -519,15 +531,17 @@ static void Cleanup(HMODULE hModule)
 
 	// Stop standalone overlay window & private D3D11/DirectComposition resources first
 	OverlayWindow::Stop();
+	Cheats::ShutdownNetworkGeoIpWorker();
 
-	// Only game-logic hooks remain (ProcessEvent / LobbyFiringRange / SteamPersonaName) — zero DXGI hooks!
+	// Only game-logic & ws2_32 hooks remain (ProcessEvent / LobbyFiringRange / SteamPersonaName / GeoIP) — zero DXGI hooks!
 	MH_DisableHook(MH_ALL_HOOKS);
 
 	auto AreAllHooksDrained = []() -> bool
 	{
 		return g_ProcessEventCount.load() == 0 &&
 			g_LobbyFiringRangeHookCount.load() == 0 &&
-			g_SteamNameHookCount.load() == 0;
+			g_SteamNameHookCount.load() == 0 &&
+			g_WsSendHookCount.load() == 0;
 	};
 
 	for (int attempt = 0; attempt < 2; attempt++)
@@ -541,8 +555,8 @@ static void Cleanup(HMODULE hModule)
 	if (!AreAllHooksDrained())
 	{
 		bCanUnloadModule = false;
-		DX12::Log("[Cleanup] hooks still in flight (pe=%d lobby=%d steam=%d); skipping FreeLibrary for safety",
-			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(), g_SteamNameHookCount.load());
+		DX12::Log("[Cleanup] hooks still in flight (pe=%d lobby=%d steam=%d ws=%d); skipping FreeLibrary for safety",
+			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(), g_SteamNameHookCount.load(), g_WsSendHookCount.load());
 	}
 
 	if (bCanUnloadModule)
@@ -642,6 +656,9 @@ DWORD MainThread(HMODULE hModule)
 
 	const bool bLobbyRangeHooked = Hooks::HookLobbyFiringRange();
 	DX12::Log("[Init] Hooks::HookLobbyFiringRange queued=%d", (int)bLobbyRangeHooked);
+
+	const bool bGeoIpHooked = Hooks::HookNetworkGeoIp();
+	DX12::Log("[Init] Hooks::HookNetworkGeoIp queued=%d", (int)bGeoIpHooked);
 
 	const MH_STATUS ApplyStatus = MH_ApplyQueued();
 	DX12::Log("[Init] MH_ApplyQueued result=%d", (int)ApplyStatus);

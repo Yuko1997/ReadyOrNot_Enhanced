@@ -146,7 +146,79 @@ struct CVarsstruct
 	bool CustomArmourSlots = false;
 	int ArmourSlots = 25;
 	bool FullScoreOnKill = false;
+	bool NetworkStabilizer = false;
 } inline CVars;
+
+struct NetworkSettingsStruct
+{
+	float ConnectionTimeout = 180.0f;
+	float InitialConnectTimeout = 180.0f;
+	float KeepAliveTime = 0.25f;
+	int MaxClientRate = 150000;
+	bool DisableLocalTimeouts = false;
+	bool HighPingSmoothing = true;
+	bool ShowNetworkHUD = false;
+	bool SteamForceIceP2P = true;
+	bool SteamAutoBestRelay = false;
+	bool HostDisconnectShield = true;
+	bool EnableHostGeoIp = true;
+	bool ShowHudPlayers = true;
+	ImVec2 HudPosition = ImVec2(20.0f, 20.0f);
+} inline NetworkSettings;
+
+struct NetworkPlayerEntry
+{
+	std::string Name;
+	float PingMs = 0.0f;
+	bool bIsLocal = false;
+	bool bIsHost = false;
+};
+
+struct SteamPopEntry
+{
+	std::string Code;
+	int PingMs = -1;
+	int DirectPingMs = -1;
+};
+
+struct NetworkTelemetrySnapshot
+{
+	bool bValid = false;
+	bool bHasNetDriver = false;
+	bool bIsHost = false;
+	bool bIsClient = false;
+	bool bStabilizerApplied = false;
+	int ClientCount = 0;
+	float PingMs = 0.0f;
+	int32 InLostPackets = 0;
+	int32 OutLostPackets = 0;
+	int32 InLossPct = 0;
+	int32 OutLossPct = 0;
+	int32 CurrentNetSpeed = 0;
+	float ActiveConnectionTimeout = 0.0f;
+	float ActiveInitialConnectTimeout = 0.0f;
+	float ActiveKeepAliveTime = 0.0f;
+	float HostSilenceSeconds = 0.0f;
+	int PatchedDrivers = 0;
+	std::string DriverClassName;
+	bool bSteamUtilsAvailable = false;
+	int SteamRelayStatus = 0;
+	bool bSteamIceApplied = false;
+	std::string ActiveSteamRelayCluster;
+	std::vector<SteamPopEntry> TopSteamPops;
+	int HostShieldBlockedCount = 0;
+	std::string LastShieldedEvent;
+	std::string HostIp;
+	uint16_t HostPort = 0;
+	std::string HostCountry;
+	std::string HostCountryCode;
+	std::string HostCity;
+	std::string HostIsp;
+	bool bHostIpLikelyRelay = false;
+	bool bHostGeoPending = false;
+	std::string EosHostRegion;
+	std::vector<NetworkPlayerEntry> RoomPlayers;
+};
 
 inline constexpr float kKindGunHealthBuffer = 2000.0f;
 
@@ -180,6 +252,7 @@ struct TextVarsstruct
 	std::string DebugFunctionNameMustInclude = "";
 	std::string DebugFunctionObjectMustInclude = "";
 	std::string CustomPlayerName = "";
+	std::string SteamRelayCluster = "";
 } inline TextVars;
 
 struct Cheats
@@ -222,11 +295,20 @@ struct Cheats
 	static bool CopyCustomPlayerNameUtf8(char* OutBuf, size_t BufSize);
 	static void UpdateCustomArmourSlots();
 	static void UpdateFullScoreOnKill();
+	static void UpdateNetworkStabilizer();
+	static void RestoreNetworkStabilizerNow();
+	static void ResetNetworkStabilizerWorldState();
+	static void RefreshSteamPopPings();
+	static bool ShouldSuppressHostDisconnectEvent(const UObject* Object, UFunction* Function, void* Params);
+	static void ShutdownNetworkGeoIpWorker();
+	static NetworkTelemetrySnapshot GetNetworkTelemetrySnapshot();
+	static void RenderNetworkHUD();
 	static void SetPlayerSpeed();
 	static void SilentAim(void* Params, bool bIsServerOnFire = false, ABaseMagazineWeapon* Weapon = nullptr);
 	static void AddMag();
 	static void RefillLoadout();
 	static void ArrestAll(ETeam Team); // Arrest all of a specific team
+	static void ArrestVIP();           // Arrest only mission-objective VIP targets
 	static void KillAll(ETeam Team);   // Kill all of a specific team
 	static void DrawReticle();
 	static void GetAllEvidence();
