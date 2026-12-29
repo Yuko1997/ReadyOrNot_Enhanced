@@ -78,8 +78,11 @@ struct Utils
 	static ACharacter* GetNearestCharacter(ETeam Team);
 	static void Error(std::string msg);
 	static bool IsTargetSuspect(AActor* Actor);
+	static bool IsMissionTarget(AActor* Actor);
 	static bool IsObjectiveCompletedForActor(AActor* Actor);
-	static void CacheObjectives();
+	static void CacheObjectives(bool bForce = false);
+	static void ClearObjectivesCache();
+	static void LogMissionTargetDiagnostics();
 	static bool IsInLoadingState();
 
 	static inline std::vector<FName> CachedSuspectTagNames;
@@ -121,7 +124,7 @@ struct Variables
 			if (this->World != currentWorld) {
 				// World actually changed - clear stale data
 				PlayerCheatMap.clear(); 
-				Utils::CachedSuspectTagNames.clear();
+				Utils::ClearObjectivesCache();
 			}
 			this->World = currentWorld;
 			this->PlayerController = nullptr;
@@ -155,8 +158,8 @@ struct Variables
 		Utils::bIsLoading = Utils::IsInLoadingState();
 		if (Utils::bIsLoading) return;
 
-		if (this->GameState && Utils::CachedSuspectTagNames.empty())
-			Utils::CacheObjectives();
+		if (this->GameState)
+			Utils::CacheObjectives(false);
 
 		APlayerController* currentPC = Utils::GetPlayerController();
 		if (!currentPC || this->PlayerController != currentPC) {

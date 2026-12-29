@@ -124,6 +124,7 @@ struct CVarsstruct
 	bool SpinBot = false;
 	float SpinBotSpeed = 720.0f;
 	bool InfAmmo = false;
+	bool AutoReload = false;
 	bool Aimbot = false;
 	bool ESP = false;
 	float Speed = 1;
@@ -266,6 +267,7 @@ struct Cheats
 	static void UpdateSpinBot();
 	static void ApplySpinBotAnimPose(UAnimInstance* AnimInst);
 	static void ToggleInfAmmo();
+	static void UpdateAutoReload();
 	static void Aimbot();
 	static void AddAutoFire();
 	static void RemoveRecoil();

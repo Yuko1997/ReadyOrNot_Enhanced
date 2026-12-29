@@ -109,6 +109,8 @@ namespace Localization
         AddString("ARMOUR_SLOTS_COUNT", "Total Slots", (const char*)u8"总装备槽位");
         AddString("WEAPON", "Weapon", (const char*)u8"武器");
         AddString("INFINITE_AMMO", "Infinite Ammo", (const char*)u8"无限弹药");
+        AddString("AUTO_RELOAD", "Auto Reload", (const char*)u8"自动换弹");
+        AddString("AUTO_RELOAD_TOOLTIP", "Automatically reloads when the current magazine is empty and spare ammo is available", (const char*)u8"当前弹匣打空且有备用弹匣时自动换弹");
         AddString("REMOVE_RECOIL", "Remove Recoil", (const char*)u8"移除后坐力");
         AddString("REMOVE_SPREAD", "Remove Spread", (const char*)u8"移除扩散");
         AddString("ADD_FULLAUTO", "Add FullAuto", (const char*)u8"添加全自动");

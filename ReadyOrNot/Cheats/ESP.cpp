@@ -364,7 +364,7 @@ namespace
 					? ESPSettings.SuspectColor
 					: ESPSettings.CivilianColor;
 
-				if (bIsSuspect && Utils::IsTargetSuspect(TargetActor))
+				if (!bIsSwat && Utils::IsMissionTarget(TargetActor))
 					RenderColorVec = ESPSettings.TargetSuspectColor;
 
 				if (bIsSwat)

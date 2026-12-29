@@ -274,6 +274,7 @@ std::string SerializeSettings()
 	PUT_B("cvars", SpinBot, CVars.SpinBot);
 	PUT_F("cvars", SpinBotSpeed, CVars.SpinBotSpeed);
 	PUT_B("cvars", InfAmmo, CVars.InfAmmo);
+	PUT_B("cvars", AutoReload, CVars.AutoReload);
 	PUT_B("cvars", Aimbot, CVars.Aimbot);
 	PUT_B("cvars", ESP, CVars.ESP);
 	PUT_F("cvars", Speed, CVars.Speed);
@@ -525,6 +526,7 @@ void ConfigManager::LoadSettings()
 	GetBool("cvars.SpinBot", CVars.SpinBot);
 	GetFloat("cvars.SpinBotSpeed", CVars.SpinBotSpeed);
 	GetBool("cvars.InfAmmo", CVars.InfAmmo);
+	GetBool("cvars.AutoReload", CVars.AutoReload);
 	GetBool("cvars.Aimbot", CVars.Aimbot);
 	GetBool("cvars.ESP", CVars.ESP);
 	GetFloat("cvars.Speed", CVars.Speed);

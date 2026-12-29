@@ -291,6 +291,7 @@ namespace
 		if (CVars.TriggerBot) Cheats::TriggerBot();
 		if (CVars.SpeedEnabled) Cheats::SetPlayerSpeed();
 		Cheats::ToggleInfAmmo();
+		if (CVars.AutoReload) Cheats::UpdateAutoReload();
 		Cheats::UpdateAutoHeal();
 		if (CVars.InstantTool) Cheats::UpdateInstantTool();
 		if (CVars.InstantArrest) Cheats::UpdateInstantArrest();

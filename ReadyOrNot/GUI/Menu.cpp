@@ -309,6 +309,9 @@ void GUI::RenderMenu()
 				Cheats::ToggleInfAmmo();
 			HostOnlyTooltip();
 
+			ImGui::Checkbox(Localization::T("AUTO_RELOAD"), &CVars.AutoReload);
+			AddDefaultTooltip(Localization::T("AUTO_RELOAD_TOOLTIP"));
+
 			if (ImGui::Button(Localization::T("REMOVE_RECOIL")))
 				Cheats::RemoveRecoil();
 

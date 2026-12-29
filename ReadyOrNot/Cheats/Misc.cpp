@@ -18,6 +18,8 @@ namespace
 	std::atomic<bool> g_FullScoreOnKillPending{ false };
 	std::atomic<bool> g_InfAmmoPending{ false };
 	uint64_t g_LastClientAddMagMs = 0;
+	uint64_t g_LastAutoReloadPollMs = 0;
+	uint64_t g_LastAutoReloadTriggerMs = 0;
 	uint64_t g_LastAutoHealMs = 0;
 	uint64_t g_LastAutoHealRpcMs = 0;
 	UCharacterHealthComponent* g_AutoHealSavedComp = nullptr;
@@ -829,6 +831,7 @@ namespace
 
 void Cheats::ClearPendingWorldQueues()
 {
+	Utils::ClearObjectivesCache();
 	{
 		std::lock_guard<std::mutex> Lock(g_GameThreadActionMutex);
 		g_GameThreadActions.clear();
@@ -840,6 +843,8 @@ void Cheats::ClearPendingWorldQueues()
 		g_FullScoreOnKillPending.store(false, std::memory_order_release);
 		g_InfAmmoPending.store(false, std::memory_order_release);
 		g_LastClientAddMagMs = 0;
+		g_LastAutoReloadPollMs = 0;
+		g_LastAutoReloadTriggerMs = 0;
 		g_LastAutoHealMs = 0;
 		g_LastAutoHealRpcMs = 0;
 		g_AutoHealSavedComp = nullptr;
@@ -1110,6 +1115,64 @@ namespace
 			return false;
 		}
 	}
+
+	bool SafeTryAutoReloadRaw(APlayerCharacter* PlayerChar, bool* OutTriggered)
+	{
+		if (OutTriggered) *OutTriggered = false;
+		if (!PlayerChar || IsBadReadPtr(PlayerChar, sizeof(void*)) || !PlayerChar->VTable)
+			return false;
+
+		__try
+		{
+			if (PlayerChar->IsDeadOrUnconscious() || PlayerChar->IsIncapacitated() || PlayerChar->IsArrested())
+				return true;
+
+			ABaseMagazineWeapon* Gun = PlayerChar->GetEquippedWeapon();
+			if (!Gun || !Utils::IsValidActor(Gun) || IsBadReadPtr(Gun, sizeof(void*)) || !Gun->VTable)
+				return true;
+
+			// Only auto-reload when the firearm (or shield+pistol) is actively equipped
+			ABaseItem* EquippedItem = PlayerChar->GetEquippedItem();
+			if (EquippedItem != static_cast<ABaseItem*>(Gun) && !Gun->IsPistolWithShield())
+				return true;
+
+			if (Gun->bReloading || Gun->bCancelReloading)
+				return true;
+
+			const TArray<FMagazine>& Mags = Gun->Magazines;
+			const int32 Count = Mags.Num();
+			const int32 CurIdx = Gun->MagIndex;
+			if (Count <= 1 || Count > 128 || CurIdx < 0 || CurIdx >= Count)
+				return true;
+
+			if (Mags[CurIdx].Ammo > 0)
+				return true;
+
+			bool bHasNonEmptySpare = false;
+			for (int32 i = 0; i < Count; ++i)
+			{
+				if (i != CurIdx && Mags[i].Ammo > 0)
+				{
+					bHasNonEmptySpare = true;
+					break;
+				}
+			}
+			if (!bHasNonEmptySpare)
+				return true;
+
+			if (!Gun->CanReload())
+				return true;
+
+			PlayerChar->Reload();
+			if (OutTriggered) *OutTriggered = true;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			DX12::Log("[SEH] SafeTryAutoReloadRaw exception 0x%08X", GetExceptionCode());
+			return false;
+		}
+	}
 }
 
 void Cheats::ToggleInfAmmo()
@@ -1192,6 +1255,33 @@ void Cheats::ToggleInfAmmo()
 				(unsigned)AddedAmmo, (unsigned)AddedType, BeforeCount, NonEmptySpares);
 		}
 	});
+}
+
+void Cheats::UpdateAutoReload()
+{
+	if (!CVars.AutoReload || Utils::bIsLoading.load())
+		return;
+
+	const uint64_t NowMs = GetTickCount64();
+	if (g_LastAutoReloadPollMs != 0 && (NowMs - g_LastAutoReloadPollMs) < 50)
+		return;
+	g_LastAutoReloadPollMs = NowMs;
+
+	if (g_LastAutoReloadTriggerMs != 0 && (NowMs - g_LastAutoReloadTriggerMs) < 350)
+		return;
+
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World ||
+		!GVars.PlayerController || !Utils::IsValidActor(GVars.PlayerController) ||
+		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) ||
+		!GVars.ReadyOrNotChar->IsA(APlayerCharacter::StaticClass()))
+		return;
+
+	bool bTriggered = false;
+	if (SafeTryAutoReloadRaw(static_cast<APlayerCharacter*>(GVars.ReadyOrNotChar), &bTriggered) && bTriggered)
+	{
+		g_LastAutoReloadTriggerMs = NowMs;
+	}
 }
 
 namespace
@@ -2440,73 +2530,16 @@ void Cheats::ArrestVIP()
 		!GVars.ReadyOrNotChar || !Utils::IsValidActor(GVars.ReadyOrNotChar) || !GVars.GameState)
 		return;
 
+	Utils::CacheObjectives(true);
+
 	const bool bHasAuthority = GVars.PlayerController->HasAuthority();
-
-	std::vector<FName> SuspectVipTags;
-	std::vector<FName> CivilianVipTags;
-
-	auto AddUniqueTag = [](std::vector<FName>& List, const FName& Tag)
-	{
-		if (Tag.ComparisonIndex == 0)
-			return;
-		for (const FName& Existing : List)
-		{
-			if (Existing == Tag)
-				return;
-		}
-		List.push_back(Tag);
-	};
-
-	auto ActorMatchesAnyTag = [](AActor* Actor, const std::vector<FName>& Tags) -> bool
-	{
-		if (!Actor || Tags.empty())
-			return false;
-		const int32 NumTags = Actor->Tags.Num();
-		for (int32 t = 0; t < NumTags; ++t)
-		{
-			const FName ActorTag = Actor->Tags[t];
-			for (const FName& TargetTag : Tags)
-			{
-				if (ActorTag == TargetTag)
-					return true;
-			}
-		}
-		return false;
-	};
-
-	const TArray<AObjective*> Objectives = GVars.GameState->MissionObjectives;
-	for (int32 i = 0; i < Objectives.Num(); ++i)
-	{
-		AObjective* Obj = Objectives[i];
-		if (!Obj || !Utils::IsValidActor(Obj))
-			continue;
-
-		if (Obj->IsA(ANeutralizeSuspectByTag::StaticClass()))
-		{
-			auto* NeutObj = static_cast<ANeutralizeSuspectByTag*>(Obj);
-			AddUniqueTag(SuspectVipTags, NeutObj->SuspectTag);
-		}
-		else if (Obj->IsA(ARescueCivilianByTag::StaticClass()))
-		{
-			auto* RescueObj = static_cast<ARescueCivilianByTag*>(Obj);
-			AddUniqueTag(CivilianVipTags, RescueObj->CivilianTag);
-		}
-	}
-
-	for (const FName& CachedTag : Utils::CachedSuspectTagNames)
-		AddUniqueTag(SuspectVipTags, CachedTag);
-
-	if (SuspectVipTags.empty() && CivilianVipTags.empty())
-	{
-		DX12::Log("[ArrestVIP] no VIP objective tags found in current mission");
-		return;
-	}
 
 	const std::vector<AActor*> Actors = Utils::GetActorsSnapshot();
 	if (Actors.empty())
 		return;
 
 	const uint64_t NowMs = GetTickCount64();
+	int MatchedCount = 0;
 	int QueuedCount = 0;
 	int WaitScoreCount = 0;
 	std::vector<PendingArrestEntry> ToQueue;
@@ -2516,10 +2549,13 @@ void Cheats::ArrestVIP()
 		if (!Actor || !Utils::IsValidActor(Actor) || Actor == GVars.ReadyOrNotChar)
 			continue;
 
-		const bool bIsSuspectVip = Actor->IsA(ASuspectCharacter::StaticClass()) && ActorMatchesAnyTag(Actor, SuspectVipTags);
-		const bool bIsCivilianVip = Actor->IsA(ACivilianCharacter::StaticClass()) && ActorMatchesAnyTag(Actor, CivilianVipTags);
-		if (!bIsSuspectVip && !bIsCivilianVip)
+		if (!Actor->IsA(ASuspectCharacter::StaticClass()) && !Actor->IsA(ACivilianCharacter::StaticClass()))
 			continue;
+
+		if (!Utils::IsMissionTarget(Actor))
+			continue;
+
+		++MatchedCount;
 
 		AReadyOrNotCharacter* Char = reinterpret_cast<AReadyOrNotCharacter*>(Actor);
 		if (!Char || !Char->VTable)
@@ -2586,8 +2622,10 @@ void Cheats::ArrestVIP()
 		g_HasPendingArrests.store(!g_PendingArrests.empty(), std::memory_order_release);
 	}
 
-	DX12::Log("[ArrestVIP] suspectTags=%zu civTags=%zu auth=%d queued=%d waitScore=%d",
-		SuspectVipTags.size(), CivilianVipTags.size(), (int)bHasAuthority, QueuedCount, WaitScoreCount);
+	DX12::Log("[ArrestVIP] matched=%d auth=%d queued=%d waitScore=%d",
+		MatchedCount, (int)bHasAuthority, QueuedCount, WaitScoreCount);
+	if (MatchedCount == 0)
+		Utils::LogMissionTargetDiagnostics();
 }
 
 void Cheats::TickPendingArrests()
