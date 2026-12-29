@@ -12,6 +12,7 @@
 using namespace SDK;
 
 std::atomic<int> g_WsSendHookCount{ 0 };
+std::atomic<int> g_EosP2PHookCount{ 0 };
 extern std::atomic<bool> Cleaning;
 
 namespace
@@ -65,6 +66,8 @@ namespace
 		bool SteamForceIceP2P = false;
 		bool SteamAutoBestRelay = false;
 		std::string SteamRelayCluster;
+		int EosRelayControl = 1;
+		bool EosEnlargePacketQueue = true;
 	};
 
 	// Steamworks v1.53 ESteamNetworkingConfigValue constants
@@ -155,7 +158,691 @@ namespace
 	std::atomic<int> g_HostShieldBlockedCount{ 0 };
 	std::string g_LastShieldedEvent;
 
+	// ---- EOS P2P C ABI (EOSSDK v1.19.1.2, Win64) ----
+	struct EosP2PHookScope
+	{
+		EosP2PHookScope() { g_EosP2PHookCount.fetch_add(1, std::memory_order_acq_rel); }
+		~EosP2PHookScope() { g_EosP2PHookCount.fetch_sub(1, std::memory_order_acq_rel); }
+	};
+
+	using EOS_HP2P = void*;
+	using EOS_ProductUserId = void*;
+	using EOS_NotificationId = uint64_t;
+	using EOS_EResult = int32_t;
+	using EOS_Bool = int32_t;
+
+	constexpr EOS_EResult kEosSuccess = 0;
+	constexpr EOS_NotificationId kEosInvalidNotificationId = 0;
+	constexpr int32_t kEosRC_NoRelays = 0;
+	constexpr int32_t kEosRC_AllowRelays = 1;
+	constexpr int32_t kEosRC_ForceRelays = 2;
+	constexpr int32_t kEosNAT_Unknown = 0;
+	constexpr int32_t kEosNAT_Open = 1;
+	constexpr int32_t kEosNAT_Moderate = 2;
+	constexpr int32_t kEosNAT_Strict = 3;
+	constexpr int32_t kEosCET_NewConnection = 0;
+	constexpr int32_t kEosCET_Reconnection = 1;
+	constexpr int32_t kEosCNT_NoConnection = 0;
+	constexpr int32_t kEosCNT_DirectConnection = 1;
+	constexpr int32_t kEosCNT_RelayConnection = 2;
+	constexpr uint64_t kEosTargetQueueSizeBytes = 16ULL * 1024ULL * 1024ULL; // 16 MB
+
+	struct EosP2PSocketId
+	{
+		int32_t ApiVersion;
+		char SocketName[33];
+	};
+
+	struct EosP2PSendPacketOptionsPrefix
+	{
+		int32_t ApiVersion;
+		EOS_ProductUserId LocalUserId;
+		EOS_ProductUserId RemoteUserId;
+		const EosP2PSocketId* SocketId;
+	};
+
+	struct EosP2PGetNextReceivedPacketSizeOptionsPrefix
+	{
+		int32_t ApiVersion;
+		EOS_ProductUserId LocalUserId;
+		const uint8_t* RequestedChannel;
+	};
+
+	struct EosP2PSetRelayControlOptions
+	{
+		int32_t ApiVersion;
+		int32_t RelayControl;
+	};
+
+	struct EosP2PGetRelayControlOptions
+	{
+		int32_t ApiVersion;
+	};
+
+	struct EosP2PQueryNATTypeOptions
+	{
+		int32_t ApiVersion;
+	};
+
+	struct EosP2PGetNATTypeOptions
+	{
+		int32_t ApiVersion;
+	};
+
+	struct EosP2PSetPacketQueueSizeOptions
+	{
+		int32_t ApiVersion;
+		uint64_t IncomingPacketQueueMaxSizeBytes;
+		uint64_t OutgoingPacketQueueMaxSizeBytes;
+	};
+
+	struct EosP2PGetPacketQueueInfoOptions
+	{
+		int32_t ApiVersion;
+	};
+
+	struct EosP2PPacketQueueInfo
+	{
+		uint64_t IncomingPacketQueueMaxSizeBytes;
+		uint64_t IncomingPacketQueueCurrentSizeBytes;
+		uint64_t IncomingPacketQueueCurrentPacketCount;
+		uint64_t OutgoingPacketQueueMaxSizeBytes;
+		uint64_t OutgoingPacketQueueCurrentSizeBytes;
+		uint64_t OutgoingPacketQueueCurrentPacketCount;
+	};
+
+	struct EosP2PAddNotifyPeerConnectionEstablishedOptions
+	{
+		int32_t ApiVersion;
+		EOS_ProductUserId LocalUserId;
+		const EosP2PSocketId* SocketId;
+	};
+
+	struct EosP2POnPeerConnectionEstablishedInfo
+	{
+		void* ClientData;
+		EOS_ProductUserId LocalUserId;
+		EOS_ProductUserId RemoteUserId;
+		const EosP2PSocketId* SocketId;
+		int32_t ConnectionType;
+		int32_t NetworkType;
+	};
+
+	struct EosP2PAddNotifyPeerConnectionInterruptedOptions
+	{
+		int32_t ApiVersion;
+		EOS_ProductUserId LocalUserId;
+		const EosP2PSocketId* SocketId;
+	};
+
+	struct EosP2POnPeerConnectionInterruptedInfo
+	{
+		void* ClientData;
+		EOS_ProductUserId LocalUserId;
+		EOS_ProductUserId RemoteUserId;
+		const EosP2PSocketId* SocketId;
+	};
+
+	struct EosP2PAddNotifyPeerConnectionClosedOptions
+	{
+		int32_t ApiVersion;
+		EOS_ProductUserId LocalUserId;
+		const EosP2PSocketId* SocketId;
+	};
+
+	struct EosP2POnRemoteConnectionClosedInfo
+	{
+		void* ClientData;
+		EOS_ProductUserId LocalUserId;
+		EOS_ProductUserId RemoteUserId;
+		const EosP2PSocketId* SocketId;
+		int32_t Reason;
+	};
+
+	struct EosP2POnQueryNATTypeCompleteInfo
+	{
+		EOS_EResult ResultCode;
+		void* ClientData;
+		int32_t NATType;
+	};
+
+	using tEosOnQueryNATTypeComplete = void(__cdecl*)(const EosP2POnQueryNATTypeCompleteInfo* Data);
+	using tEosOnPeerConnectionEstablished = void(__cdecl*)(const EosP2POnPeerConnectionEstablishedInfo* Data);
+	using tEosOnPeerConnectionInterrupted = void(__cdecl*)(const EosP2POnPeerConnectionInterruptedInfo* Data);
+	using tEosOnRemoteConnectionClosed = void(__cdecl*)(const EosP2POnRemoteConnectionClosedInfo* Data);
+
+	using tEosSendPacket = EOS_EResult(__cdecl*)(EOS_HP2P Handle, const EosP2PSendPacketOptionsPrefix* Options);
+	using tEosGetNextRecvSize = EOS_EResult(__cdecl*)(EOS_HP2P Handle, const EosP2PGetNextReceivedPacketSizeOptionsPrefix* Options, uint32_t* OutPacketSizeBytes);
+	using tEosSetRelayControl = EOS_EResult(__cdecl*)(EOS_HP2P Handle, const EosP2PSetRelayControlOptions* Options);
+	using tEosGetRelayControl = EOS_EResult(__cdecl*)(EOS_HP2P Handle, const EosP2PGetRelayControlOptions* Options, int32_t* OutRelayControl);
+	using tEosQueryNATType = void(__cdecl*)(EOS_HP2P Handle, const EosP2PQueryNATTypeOptions* Options, void* ClientData, tEosOnQueryNATTypeComplete CompletionDelegate);
+	using tEosGetNATType = EOS_EResult(__cdecl*)(EOS_HP2P Handle, const EosP2PGetNATTypeOptions* Options, int32_t* OutNATType);
+	using tEosSetPacketQueueSize = EOS_EResult(__cdecl*)(EOS_HP2P Handle, const EosP2PSetPacketQueueSizeOptions* Options);
+	using tEosGetPacketQueueInfo = EOS_EResult(__cdecl*)(EOS_HP2P Handle, const EosP2PGetPacketQueueInfoOptions* Options, EosP2PPacketQueueInfo* OutInfo);
+	using tEosAddNotifyEstablished = EOS_NotificationId(__cdecl*)(EOS_HP2P Handle, const EosP2PAddNotifyPeerConnectionEstablishedOptions* Options, void* ClientData, tEosOnPeerConnectionEstablished Handler);
+	using tEosRemoveNotifyEstablished = void(__cdecl*)(EOS_HP2P Handle, EOS_NotificationId NotificationId);
+	using tEosAddNotifyInterrupted = EOS_NotificationId(__cdecl*)(EOS_HP2P Handle, const EosP2PAddNotifyPeerConnectionInterruptedOptions* Options, void* ClientData, tEosOnPeerConnectionInterrupted Handler);
+	using tEosRemoveNotifyInterrupted = void(__cdecl*)(EOS_HP2P Handle, EOS_NotificationId NotificationId);
+	using tEosAddNotifyClosed = EOS_NotificationId(__cdecl*)(EOS_HP2P Handle, const EosP2PAddNotifyPeerConnectionClosedOptions* Options, void* ClientData, tEosOnRemoteConnectionClosed Handler);
+	using tEosRemoveNotifyClosed = void(__cdecl*)(EOS_HP2P Handle, EOS_NotificationId NotificationId);
+
+	struct EosP2PApi
+	{
+		bool bResolved = false;
+		bool bAvailable = false;
+		void* SendPacketFn = nullptr;
+		void* GetNextRecvSizeFn = nullptr;
+		tEosSetRelayControl SetRelayControl = nullptr;
+		tEosGetRelayControl GetRelayControl = nullptr;
+		tEosQueryNATType QueryNATType = nullptr;
+		tEosGetNATType GetNATType = nullptr;
+		tEosSetPacketQueueSize SetPacketQueueSize = nullptr;
+		tEosGetPacketQueueInfo GetPacketQueueInfo = nullptr;
+		tEosAddNotifyEstablished AddNotifyEstablished = nullptr;
+		tEosRemoveNotifyEstablished RemoveNotifyEstablished = nullptr;
+		tEosAddNotifyInterrupted AddNotifyInterrupted = nullptr;
+		tEosRemoveNotifyInterrupted RemoveNotifyInterrupted = nullptr;
+		tEosAddNotifyClosed AddNotifyClosed = nullptr;
+		tEosRemoveNotifyClosed RemoveNotifyClosed = nullptr;
+	};
+
+	EosP2PApi g_EosApi;
+	tEosSendPacket oEosSendPacket = nullptr;
+	tEosGetNextRecvSize oEosGetNextRecvSize = nullptr;
+
+	std::atomic<EOS_HP2P> g_EosP2PHandle{ nullptr };
+	std::atomic<EOS_ProductUserId> g_EosLocalUserId{ nullptr };
+	std::atomic<int> g_EosNatType{ kEosNAT_Unknown };
+	std::atomic<int> g_EosActiveRelayControl{ kEosRC_AllowRelays };
+	std::atomic<int> g_EosConnectionType{ 0 }; // 0=Unknown, 1=Direct, 2=Relay
+	std::atomic<int> g_EosDirectUpgrades{ 0 };
+	std::atomic<uint64_t> g_EosQueueInMaxBytes{ 0 };
+	std::atomic<uint64_t> g_EosQueueOutMaxBytes{ 0 };
+	std::atomic<bool> g_EosNatRefreshRequested{ false };
+	std::atomic<bool> g_EosSyncQueued{ false };
+	std::atomic<bool> g_EosRestoreRequested{ false };
+
+	EOS_HP2P g_EosRegisteredHandle = nullptr;
+	EOS_ProductUserId g_EosRegisteredUserId = nullptr;
+	EOS_NotificationId g_EosNotifyEstablishedId = kEosInvalidNotificationId;
+	EOS_NotificationId g_EosNotifyInterruptedId = kEosInvalidNotificationId;
+	EOS_NotificationId g_EosNotifyClosedId = kEosInvalidNotificationId;
+	std::atomic<bool> g_EosHasActiveNotifications{ false };
+	bool g_EosInitialNatQueried = false;
+	bool g_EosRelayBackedUp = false;
+	int32_t g_EosOrigRelayControl = kEosRC_AllowRelays;
+	bool g_EosRelayDirty = false;
+	int32_t g_EosLastAppliedRelayControl = -1;
+	bool g_EosQueueBackedUp = false;
+	uint64_t g_EosOrigQueueInMax = 0;
+	uint64_t g_EosOrigQueueOutMax = 0;
+	bool g_EosQueueDirty = false;
+	bool g_EosWasStabilizerActive = false;
+	uint64_t g_LastEosPollMs = 0;
+
+	void ResolveEosP2PApi()
+	{
+		if (g_EosApi.bResolved)
+			return;
+
+		HMODULE hEos = GetModuleHandleA("EOSSDK-Win64-Shipping.dll");
+		if (!hEos)
+			return;
+
+		g_EosApi.bResolved = true;
+		g_EosApi.SendPacketFn = reinterpret_cast<void*>(GetProcAddress(hEos, "EOS_P2P_SendPacket"));
+		g_EosApi.GetNextRecvSizeFn = reinterpret_cast<void*>(GetProcAddress(hEos, "EOS_P2P_GetNextReceivedPacketSize"));
+		g_EosApi.SetRelayControl = reinterpret_cast<tEosSetRelayControl>(GetProcAddress(hEos, "EOS_P2P_SetRelayControl"));
+		g_EosApi.GetRelayControl = reinterpret_cast<tEosGetRelayControl>(GetProcAddress(hEos, "EOS_P2P_GetRelayControl"));
+		g_EosApi.QueryNATType = reinterpret_cast<tEosQueryNATType>(GetProcAddress(hEos, "EOS_P2P_QueryNATType"));
+		g_EosApi.GetNATType = reinterpret_cast<tEosGetNATType>(GetProcAddress(hEos, "EOS_P2P_GetNATType"));
+		g_EosApi.SetPacketQueueSize = reinterpret_cast<tEosSetPacketQueueSize>(GetProcAddress(hEos, "EOS_P2P_SetPacketQueueSize"));
+		g_EosApi.GetPacketQueueInfo = reinterpret_cast<tEosGetPacketQueueInfo>(GetProcAddress(hEos, "EOS_P2P_GetPacketQueueInfo"));
+		g_EosApi.AddNotifyEstablished = reinterpret_cast<tEosAddNotifyEstablished>(GetProcAddress(hEos, "EOS_P2P_AddNotifyPeerConnectionEstablished"));
+		g_EosApi.RemoveNotifyEstablished = reinterpret_cast<tEosRemoveNotifyEstablished>(GetProcAddress(hEos, "EOS_P2P_RemoveNotifyPeerConnectionEstablished"));
+		g_EosApi.AddNotifyInterrupted = reinterpret_cast<tEosAddNotifyInterrupted>(GetProcAddress(hEos, "EOS_P2P_AddNotifyPeerConnectionInterrupted"));
+		g_EosApi.RemoveNotifyInterrupted = reinterpret_cast<tEosRemoveNotifyInterrupted>(GetProcAddress(hEos, "EOS_P2P_RemoveNotifyPeerConnectionInterrupted"));
+		g_EosApi.AddNotifyClosed = reinterpret_cast<tEosAddNotifyClosed>(GetProcAddress(hEos, "EOS_P2P_AddNotifyPeerConnectionClosed"));
+		g_EosApi.RemoveNotifyClosed = reinterpret_cast<tEosRemoveNotifyClosed>(GetProcAddress(hEos, "EOS_P2P_RemoveNotifyPeerConnectionClosed"));
+
+		g_EosApi.bAvailable =
+			g_EosApi.SetRelayControl &&
+			g_EosApi.GetRelayControl &&
+			g_EosApi.QueryNATType &&
+			g_EosApi.GetNATType;
+	}
+
+	EOS_ProductUserId ReadLocalUserFromSendOptsPod(const EosP2PSendPacketOptionsPrefix* Opts)
+	{
+		if (!Opts)
+			return nullptr;
+		__try
+		{
+			return Opts->LocalUserId;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return nullptr;
+		}
+	}
+
+	EOS_ProductUserId ReadLocalUserFromRecvOptsPod(const EosP2PGetNextReceivedPacketSizeOptionsPrefix* Opts)
+	{
+		if (!Opts)
+			return nullptr;
+		__try
+		{
+			return Opts->LocalUserId;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return nullptr;
+		}
+	}
+
+	EOS_EResult __cdecl hkEosP2PSendPacket(EOS_HP2P Handle, const EosP2PSendPacketOptionsPrefix* Options)
+	{
+		EosP2PHookScope Scope;
+		if (Handle && !Cleaning.load(std::memory_order_relaxed))
+		{
+			if (g_EosP2PHandle.load(std::memory_order_relaxed) != Handle)
+				g_EosP2PHandle.store(Handle, std::memory_order_release);
+			EOS_ProductUserId LocalUser = ReadLocalUserFromSendOptsPod(Options);
+			if (LocalUser && g_EosLocalUserId.load(std::memory_order_relaxed) != LocalUser)
+				g_EosLocalUserId.store(LocalUser, std::memory_order_release);
+		}
+		return oEosSendPacket ? oEosSendPacket(Handle, Options) : -1;
+	}
+
+	EOS_EResult __cdecl hkEosP2PGetNextReceivedPacketSize(EOS_HP2P Handle, const EosP2PGetNextReceivedPacketSizeOptionsPrefix* Options, uint32_t* OutPacketSizeBytes)
+	{
+		EosP2PHookScope Scope;
+		if (Handle && !Cleaning.load(std::memory_order_relaxed))
+		{
+			if (g_EosP2PHandle.load(std::memory_order_relaxed) != Handle)
+				g_EosP2PHandle.store(Handle, std::memory_order_release);
+			EOS_ProductUserId LocalUser = ReadLocalUserFromRecvOptsPod(Options);
+			if (LocalUser && g_EosLocalUserId.load(std::memory_order_relaxed) != LocalUser)
+				g_EosLocalUserId.store(LocalUser, std::memory_order_release);
+		}
+		return oEosGetNextRecvSize ? oEosGetNextRecvSize(Handle, Options, OutPacketSizeBytes) : -1;
+	}
+
+	void __cdecl OnEosQueryNATTypeComplete(const EosP2POnQueryNATTypeCompleteInfo* Data)
+	{
+		EosP2PHookScope Scope;
+		if (!Data || Cleaning.load(std::memory_order_acquire))
+			return;
+		if (Data->ResultCode == kEosSuccess)
+		{
+			g_EosNatType.store(Data->NATType, std::memory_order_release);
+			DX12::Log("[Network][EOS] NAT query complete: natType=%d", Data->NATType);
+		}
+		else
+		{
+			DX12::Log("[Network][EOS] NAT query failed: result=%d", Data->ResultCode);
+		}
+	}
+
+	void __cdecl OnEosPeerConnectionEstablished(const EosP2POnPeerConnectionEstablishedInfo* Data)
+	{
+		EosP2PHookScope Scope;
+		if (!Data || Cleaning.load(std::memory_order_acquire))
+			return;
+
+		const int PrevType = g_EosConnectionType.load(std::memory_order_relaxed);
+		int Mapped = 0;
+		if (Data->NetworkType == kEosCNT_DirectConnection)
+			Mapped = 1;
+		else if (Data->NetworkType == kEosCNT_RelayConnection)
+			Mapped = 2;
+
+		if (Mapped != 0)
+			g_EosConnectionType.store(Mapped, std::memory_order_release);
+
+		if (Mapped == 1 && (Data->ConnectionType == kEosCET_Reconnection || PrevType == 2))
+			g_EosDirectUpgrades.fetch_add(1, std::memory_order_relaxed);
+
+		DX12::Log("[Network][EOS] peer established connType=%d netType=%d prev=%d",
+			Data->ConnectionType, Data->NetworkType, PrevType);
+	}
+
+	void __cdecl OnEosPeerConnectionInterrupted(const EosP2POnPeerConnectionInterruptedInfo* Data)
+	{
+		EosP2PHookScope Scope;
+		if (!Data || Cleaning.load(std::memory_order_acquire))
+			return;
+		DX12::Log("[Network][EOS] peer interrupted");
+	}
+
+	void __cdecl OnEosRemoteConnectionClosed(const EosP2POnRemoteConnectionClosedInfo* Data)
+	{
+		EosP2PHookScope Scope;
+		if (!Data || Cleaning.load(std::memory_order_acquire))
+			return;
+		DX12::Log("[Network][EOS] peer closed reason=%d", Data->Reason);
+	}
+
+	EOS_EResult EosGetRelayControlPod(EOS_HP2P Handle, int32_t* OutVal)
+	{
+		if (!Handle || !OutVal || !g_EosApi.GetRelayControl)
+			return -1;
+		__try
+		{
+			EosP2PGetRelayControlOptions Opts{ 1 };
+			return g_EosApi.GetRelayControl(Handle, &Opts, OutVal);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return -1;
+		}
+	}
+
+	EOS_EResult EosSetRelayControlPod(EOS_HP2P Handle, int32_t Val)
+	{
+		if (!Handle || !g_EosApi.SetRelayControl)
+			return -1;
+		__try
+		{
+			EosP2PSetRelayControlOptions Opts{ 1, Val };
+			return g_EosApi.SetRelayControl(Handle, &Opts);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return -1;
+		}
+	}
+
+	void EosQueryNATTypePod(EOS_HP2P Handle)
+	{
+		if (!Handle || !g_EosApi.QueryNATType)
+			return;
+		__try
+		{
+			EosP2PQueryNATTypeOptions Opts{ 1 };
+			g_EosApi.QueryNATType(Handle, &Opts, nullptr, &OnEosQueryNATTypeComplete);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	EOS_EResult EosGetNATTypePod(EOS_HP2P Handle, int32_t* OutNat)
+	{
+		if (!Handle || !OutNat || !g_EosApi.GetNATType)
+			return -1;
+		__try
+		{
+			EosP2PGetNATTypeOptions Opts{ 1 };
+			return g_EosApi.GetNATType(Handle, &Opts, OutNat);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return -1;
+		}
+	}
+
+	EOS_EResult EosGetPacketQueueInfoPod(EOS_HP2P Handle, EosP2PPacketQueueInfo* OutInfo)
+	{
+		if (!Handle || !OutInfo || !g_EosApi.GetPacketQueueInfo)
+			return -1;
+		__try
+		{
+			EosP2PGetPacketQueueInfoOptions Opts{ 1 };
+			return g_EosApi.GetPacketQueueInfo(Handle, &Opts, OutInfo);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return -1;
+		}
+	}
+
+	EOS_EResult EosSetPacketQueueSizePod(EOS_HP2P Handle, uint64_t InMax, uint64_t OutMax)
+	{
+		if (!Handle || !g_EosApi.SetPacketQueueSize)
+			return -1;
+		__try
+		{
+			EosP2PSetPacketQueueSizeOptions Opts{ 1, InMax, OutMax };
+			return g_EosApi.SetPacketQueueSize(Handle, &Opts);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return -1;
+		}
+	}
+
+	void EosRegisterNotificationsPod(EOS_HP2P Handle, EOS_ProductUserId LocalUser,
+		EOS_NotificationId* OutEst, EOS_NotificationId* OutInt, EOS_NotificationId* OutCls)
+	{
+		if (OutEst) *OutEst = kEosInvalidNotificationId;
+		if (OutInt) *OutInt = kEosInvalidNotificationId;
+		if (OutCls) *OutCls = kEosInvalidNotificationId;
+		if (!Handle || !LocalUser)
+			return;
+		__try
+		{
+			if (OutEst && g_EosApi.AddNotifyEstablished)
+			{
+				EosP2PAddNotifyPeerConnectionEstablishedOptions Opts{ 1, LocalUser, nullptr };
+				*OutEst = g_EosApi.AddNotifyEstablished(Handle, &Opts, nullptr, &OnEosPeerConnectionEstablished);
+			}
+			if (OutInt && g_EosApi.AddNotifyInterrupted)
+			{
+				EosP2PAddNotifyPeerConnectionInterruptedOptions Opts{ 1, LocalUser, nullptr };
+				*OutInt = g_EosApi.AddNotifyInterrupted(Handle, &Opts, nullptr, &OnEosPeerConnectionInterrupted);
+			}
+			if (OutCls && g_EosApi.AddNotifyClosed)
+			{
+				EosP2PAddNotifyPeerConnectionClosedOptions Opts{ 1, LocalUser, nullptr };
+				*OutCls = g_EosApi.AddNotifyClosed(Handle, &Opts, nullptr, &OnEosRemoteConnectionClosed);
+			}
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void EosRemoveNotificationsPod(EOS_HP2P Handle,
+		EOS_NotificationId EstId, EOS_NotificationId IntId, EOS_NotificationId ClsId)
+	{
+		if (!Handle)
+			return;
+		__try
+		{
+			if (EstId != kEosInvalidNotificationId && g_EosApi.RemoveNotifyEstablished)
+				g_EosApi.RemoveNotifyEstablished(Handle, EstId);
+			if (IntId != kEosInvalidNotificationId && g_EosApi.RemoveNotifyInterrupted)
+				g_EosApi.RemoveNotifyInterrupted(Handle, IntId);
+			if (ClsId != kEosInvalidNotificationId && g_EosApi.RemoveNotifyClosed)
+				g_EosApi.RemoveNotifyClosed(Handle, ClsId);
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+		}
+	}
+
+	void RemoveEosNotificationsOnGameThread()
+	{
+		if (g_EosRegisteredHandle)
+		{
+			const EOS_NotificationId EstId = g_EosNotifyEstablishedId;
+			const EOS_NotificationId IntId = g_EosNotifyInterruptedId;
+			const EOS_NotificationId ClsId = g_EosNotifyClosedId;
+			EosRemoveNotificationsPod(g_EosRegisteredHandle, EstId, IntId, ClsId);
+			if (EstId != kEosInvalidNotificationId || IntId != kEosInvalidNotificationId || ClsId != kEosInvalidNotificationId)
+			{
+				DX12::Log("[Network][EOS] removed P2P notifications est=%llu int=%llu cls=%llu",
+					(unsigned long long)EstId,
+					(unsigned long long)IntId,
+					(unsigned long long)ClsId);
+			}
+		}
+		g_EosRegisteredHandle = nullptr;
+		g_EosRegisteredUserId = nullptr;
+		g_EosNotifyEstablishedId = kEosInvalidNotificationId;
+		g_EosNotifyInterruptedId = kEosInvalidNotificationId;
+		g_EosNotifyClosedId = kEosInvalidNotificationId;
+		g_EosHasActiveNotifications.store(false, std::memory_order_release);
+	}
+
+	void RestoreEosP2PConfigOnGameThread(EOS_HP2P Handle)
+	{
+		if (!Handle)
+			return;
+		if (g_EosRelayDirty)
+		{
+			const EOS_EResult Res = EosSetRelayControlPod(Handle, g_EosOrigRelayControl);
+			DX12::Log("[Network][EOS] restored RelayControl=%d res=%d", g_EosOrigRelayControl, Res);
+			g_EosRelayDirty = false;
+			g_EosLastAppliedRelayControl = -1;
+			g_EosActiveRelayControl.store(g_EosOrigRelayControl, std::memory_order_release);
+		}
+		if (g_EosQueueDirty && g_EosQueueBackedUp && g_EosOrigQueueInMax > 0 && g_EosOrigQueueOutMax > 0)
+		{
+			const EOS_EResult Res = EosSetPacketQueueSizePod(Handle, g_EosOrigQueueInMax, g_EosOrigQueueOutMax);
+			DX12::Log("[Network][EOS] restored QueueSize in=%llu out=%llu res=%d",
+				(unsigned long long)g_EosOrigQueueInMax, (unsigned long long)g_EosOrigQueueOutMax, Res);
+			g_EosQueueDirty = false;
+		}
+		g_EosWasStabilizerActive = false;
+	}
+
+	void SyncEosP2POnGameThread(bool bEnabled, int DesiredRelayControl, bool bEnlargeQueue, bool bForceNatQuery)
+	{
+		ResolveEosP2PApi();
+		if (!g_EosApi.bAvailable)
+			return;
+
+		EOS_HP2P Handle = g_EosP2PHandle.load(std::memory_order_acquire);
+		EOS_ProductUserId LocalUser = g_EosLocalUserId.load(std::memory_order_acquire);
+		if (!Handle || !LocalUser)
+			return;
+
+		if (g_EosRestoreRequested.exchange(false, std::memory_order_acq_rel) || (!bEnabled && g_EosWasStabilizerActive))
+		{
+			RestoreEosP2PConfigOnGameThread(Handle);
+		}
+
+		// Register connection notifications once per (Handle, LocalUser) pair
+		if (g_EosRegisteredHandle != Handle || g_EosRegisteredUserId != LocalUser)
+		{
+			RemoveEosNotificationsOnGameThread();
+			EosRegisterNotificationsPod(Handle, LocalUser,
+				&g_EosNotifyEstablishedId, &g_EosNotifyInterruptedId, &g_EosNotifyClosedId);
+			g_EosRegisteredHandle = Handle;
+			g_EosRegisteredUserId = LocalUser;
+			const bool bAnyActive =
+				g_EosNotifyEstablishedId != kEosInvalidNotificationId ||
+				g_EosNotifyInterruptedId != kEosInvalidNotificationId ||
+				g_EosNotifyClosedId != kEosInvalidNotificationId;
+			g_EosHasActiveNotifications.store(bAnyActive, std::memory_order_release);
+			g_EosInitialNatQueried = false;
+			DX12::Log("[Network][EOS] registered P2P notifications est=%llu int=%llu cls=%llu",
+				(unsigned long long)g_EosNotifyEstablishedId,
+				(unsigned long long)g_EosNotifyInterruptedId,
+				(unsigned long long)g_EosNotifyClosedId);
+		}
+
+		// Backup originals once
+		if (!g_EosRelayBackedUp)
+		{
+			int32_t OrigRc = kEosRC_AllowRelays;
+			if (EosGetRelayControlPod(Handle, &OrigRc) == kEosSuccess)
+			{
+				g_EosOrigRelayControl = OrigRc;
+				g_EosRelayBackedUp = true;
+				g_EosActiveRelayControl.store(OrigRc, std::memory_order_release);
+			}
+		}
+
+		if (!g_EosQueueBackedUp)
+		{
+			EosP2PPacketQueueInfo Info{};
+			if (EosGetPacketQueueInfoPod(Handle, &Info) == kEosSuccess)
+			{
+				g_EosOrigQueueInMax = Info.IncomingPacketQueueMaxSizeBytes;
+				g_EosOrigQueueOutMax = Info.OutgoingPacketQueueMaxSizeBytes;
+				g_EosQueueBackedUp = true;
+				g_EosQueueInMaxBytes.store(Info.IncomingPacketQueueMaxSizeBytes, std::memory_order_release);
+				g_EosQueueOutMaxBytes.store(Info.OutgoingPacketQueueMaxSizeBytes, std::memory_order_release);
+			}
+		}
+
+		// Query NAT type once initially or on explicit user refresh
+		if (!g_EosInitialNatQueried || bForceNatQuery)
+		{
+			g_EosInitialNatQueried = true;
+			EosQueryNATTypePod(Handle);
+		}
+
+		// Apply stabilizer settings when enabled
+		if (bEnabled)
+		{
+			if (DesiredRelayControl < 0) DesiredRelayControl = kEosRC_AllowRelays;
+			if (DesiredRelayControl > 2) DesiredRelayControl = kEosRC_AllowRelays;
+
+			if (!g_EosWasStabilizerActive || g_EosLastAppliedRelayControl != DesiredRelayControl)
+			{
+				const EOS_EResult Res = EosSetRelayControlPod(Handle, DesiredRelayControl);
+				if (Res == kEosSuccess)
+				{
+					g_EosLastAppliedRelayControl = DesiredRelayControl;
+					g_EosRelayDirty = (DesiredRelayControl != g_EosOrigRelayControl);
+					g_EosActiveRelayControl.store(DesiredRelayControl, std::memory_order_release);
+				}
+				DX12::Log("[Network][EOS] SetRelayControl(%d) res=%d", DesiredRelayControl, Res);
+			}
+
+			if (bEnlargeQueue)
+			{
+				EosP2PPacketQueueInfo CurInfo{};
+				const bool bHaveInfo = (EosGetPacketQueueInfoPod(Handle, &CurInfo) == kEosSuccess);
+				if (!bHaveInfo ||
+					CurInfo.IncomingPacketQueueMaxSizeBytes < kEosTargetQueueSizeBytes ||
+					CurInfo.OutgoingPacketQueueMaxSizeBytes < kEosTargetQueueSizeBytes)
+				{
+					const EOS_EResult Res = EosSetPacketQueueSizePod(Handle, kEosTargetQueueSizeBytes, kEosTargetQueueSizeBytes);
+					if (Res == kEosSuccess)
+						g_EosQueueDirty = true;
+					DX12::Log("[Network][EOS] SetPacketQueueSize(16MB) res=%d", Res);
+				}
+			}
+			else if (g_EosQueueDirty && g_EosQueueBackedUp && g_EosOrigQueueInMax > 0 && g_EosOrigQueueOutMax > 0)
+			{
+				const EOS_EResult Res = EosSetPacketQueueSizePod(Handle, g_EosOrigQueueInMax, g_EosOrigQueueOutMax);
+				DX12::Log("[Network][EOS] restored QueueSize in=%llu out=%llu res=%d",
+					(unsigned long long)g_EosOrigQueueInMax, (unsigned long long)g_EosOrigQueueOutMax, Res);
+				g_EosQueueDirty = false;
+			}
+
+			g_EosWasStabilizerActive = true;
+		}
+
+		// Poll current telemetry values
+		int32_t Nat = kEosNAT_Unknown;
+		if (EosGetNATTypePod(Handle, &Nat) == kEosSuccess)
+			g_EosNatType.store(Nat, std::memory_order_release);
+
+		int32_t Rc = kEosRC_AllowRelays;
+		if (EosGetRelayControlPod(Handle, &Rc) == kEosSuccess)
+			g_EosActiveRelayControl.store(Rc, std::memory_order_release);
+
+		EosP2PPacketQueueInfo Info{};
+		if (EosGetPacketQueueInfoPod(Handle, &Info) == kEosSuccess)
+		{
+			g_EosQueueInMaxBytes.store(Info.IncomingPacketQueueMaxSizeBytes, std::memory_order_release);
+			g_EosQueueOutMaxBytes.store(Info.OutgoingPacketQueueMaxSizeBytes, std::memory_order_release);
+		}
+	}
+
 	// ---- WinSock UDP peer capture + async WinHTTP GeoIP ----
+	struct WsaBufMin
+	{
+		ULONG len;
+		char* buf;
+	};
+
 	struct WsHookScope
 	{
 		WsHookScope() { g_WsSendHookCount.fetch_add(1, std::memory_order_acq_rel); }
@@ -189,7 +876,11 @@ namespace
 	{
 		uint32_t IpHost = 0; // a<<24 | b<<16 | c<<8 | d
 		uint16_t Port = 0;
-		uint32_t Pkts = 0;
+		uint32_t CurWinPkts = 0;
+		uint64_t CurWinBytes = 0;
+		uint32_t PrevWinPkts = 0;
+		uint64_t PrevWinBytes = 0;
+		uint64_t WinStartMs = 0;
 		uint64_t LastMs = 0;
 	};
 
@@ -197,6 +888,12 @@ namespace
 	std::atomic<bool> g_TrackUdpPeers{ false };
 	std::atomic_flag g_PeerTableLock = ATOMIC_FLAG_INIT;
 	PeerSlot g_PeerSlots[kMaxPeerSlots] = {};
+	uint32_t g_StickyPeerIp = 0;
+	uint16_t g_StickyPeerPort = 0;
+	uint64_t g_StickyPeerLastActiveMs = 0;
+	uint32_t g_CandidatePeerIp = 0;
+	uint16_t g_CandidatePeerPort = 0;
+	uint64_t g_CandidateSinceMs = 0;
 
 	struct GeoIpRecord
 	{
@@ -236,7 +933,7 @@ namespace
 		return true;
 	}
 
-	void RecordPeerSockAddr(const void* To, int ToLen)
+	void RecordPeerSockAddr(const void* To, int ToLen, int Bytes)
 	{
 		if (!To || ToLen < 16)
 			return;
@@ -300,15 +997,33 @@ namespace
 		uint64_t OldestMs = g_PeerSlots[0].LastMs;
 		bool bFound = false;
 
+		const uint32_t AddBytes = (Bytes > 0) ? static_cast<uint32_t>(Bytes) : 0u;
 		for (int i = 0; i < kMaxPeerSlots; ++i)
 		{
 			PeerSlot& S = g_PeerSlots[i];
 			if (S.IpHost == IpHost && S.Port == Port)
 			{
-				if (NowMs - S.LastMs > 5000)
-					S.Pkts = 1;
+				if (NowMs < S.WinStartMs || (NowMs - S.WinStartMs) >= 4000)
+				{
+					S.PrevWinPkts = 0;
+					S.PrevWinBytes = 0;
+					S.CurWinPkts = 1;
+					S.CurWinBytes = AddBytes;
+					S.WinStartMs = NowMs;
+				}
+				else if ((NowMs - S.WinStartMs) >= 2000)
+				{
+					S.PrevWinPkts = S.CurWinPkts;
+					S.PrevWinBytes = S.CurWinBytes;
+					S.CurWinPkts = 1;
+					S.CurWinBytes = AddBytes;
+					S.WinStartMs = NowMs;
+				}
 				else
-					++S.Pkts;
+				{
+					++S.CurWinPkts;
+					S.CurWinBytes += AddBytes;
+				}
 				S.LastMs = NowMs;
 				bFound = true;
 				break;
@@ -325,9 +1040,12 @@ namespace
 		if (!bFound)
 		{
 			const int TargetIdx = (EmptyIdx >= 0) ? EmptyIdx : OldestIdx;
+			g_PeerSlots[TargetIdx] = PeerSlot{};
 			g_PeerSlots[TargetIdx].IpHost = IpHost;
 			g_PeerSlots[TargetIdx].Port = Port;
-			g_PeerSlots[TargetIdx].Pkts = 1;
+			g_PeerSlots[TargetIdx].CurWinPkts = 1;
+			g_PeerSlots[TargetIdx].CurWinBytes = AddBytes;
+			g_PeerSlots[TargetIdx].WinStartMs = NowMs;
 			g_PeerSlots[TargetIdx].LastMs = NowMs;
 		}
 
@@ -339,6 +1057,12 @@ namespace
 		while (g_PeerTableLock.test_and_set(std::memory_order_acquire)) {}
 		for (int i = 0; i < kMaxPeerSlots; ++i)
 			g_PeerSlots[i] = PeerSlot{};
+		g_StickyPeerIp = 0;
+		g_StickyPeerPort = 0;
+		g_StickyPeerLastActiveMs = 0;
+		g_CandidatePeerIp = 0;
+		g_CandidatePeerPort = 0;
+		g_CandidateSinceMs = 0;
 		g_PeerTableLock.clear(std::memory_order_release);
 	}
 
@@ -346,32 +1070,166 @@ namespace
 	{
 		OutIp.clear();
 		OutPort = 0;
-		PeerSlot Best{};
+		uint32_t BestIp = 0;
+		uint16_t BestPort = 0;
+		uint32_t BestPkts = 0;
+		uint64_t BestBytes = 0;
+		uint64_t BestLastMs = 0;
+
+		uint32_t StickyPkts = 0;
+		uint64_t StickyBytes = 0;
+
+		uint32_t ChosenIp = 0;
+		uint16_t ChosenPort = 0;
 
 		while (g_PeerTableLock.test_and_set(std::memory_order_acquire)) {}
 		for (int i = 0; i < kMaxPeerSlots; ++i)
 		{
 			const PeerSlot& S = g_PeerSlots[i];
-			if (S.IpHost == 0 || S.Pkts < 3)
+			if (S.IpHost == 0 || NowMs < S.LastMs || (NowMs - S.LastMs) > 4500)
 				continue;
-			if (NowMs < S.LastMs || (NowMs - S.LastMs) > 4000)
+
+			uint32_t RecentPkts = 0;
+			uint64_t RecentBytes = 0;
+			const uint64_t WinAge = (NowMs >= S.WinStartMs) ? (NowMs - S.WinStartMs) : 4000;
+			if (WinAge < 2000)
+			{
+				RecentPkts = S.CurWinPkts + S.PrevWinPkts;
+				RecentBytes = S.CurWinBytes + S.PrevWinBytes;
+			}
+			else if (WinAge < 4000)
+			{
+				RecentPkts = S.CurWinPkts;
+				RecentBytes = S.CurWinBytes;
+			}
+
+			if (g_StickyPeerIp != 0 && S.IpHost == g_StickyPeerIp && S.Port == g_StickyPeerPort)
+			{
+				StickyPkts = RecentPkts;
+				StickyBytes = RecentBytes;
+			}
+
+			if (RecentPkts < 3)
 				continue;
-			if (S.Pkts > Best.Pkts || (S.Pkts == Best.Pkts && S.LastMs > Best.LastMs))
-				Best = S;
+
+			if (RecentBytes > BestBytes ||
+				(RecentBytes == BestBytes && RecentPkts > BestPkts) ||
+				(RecentBytes == BestBytes && RecentPkts == BestPkts && S.LastMs > BestLastMs))
+			{
+				BestIp = S.IpHost;
+				BestPort = S.Port;
+				BestPkts = RecentPkts;
+				BestBytes = RecentBytes;
+				BestLastMs = S.LastMs;
+			}
 		}
+
+		// Hysteresis + hold-last to prevent flickering between peers or across brief stalls
+		if (g_StickyPeerIp == 0)
+		{
+			if (BestIp != 0)
+			{
+				g_StickyPeerIp = BestIp;
+				g_StickyPeerPort = BestPort;
+				g_StickyPeerLastActiveMs = NowMs;
+				g_CandidatePeerIp = 0;
+				g_CandidatePeerPort = 0;
+				g_CandidateSinceMs = 0;
+			}
+		}
+		else if (BestIp == g_StickyPeerIp && BestPort == g_StickyPeerPort)
+		{
+			g_StickyPeerLastActiveMs = NowMs;
+			g_CandidatePeerIp = 0;
+			g_CandidatePeerPort = 0;
+			g_CandidateSinceMs = 0;
+		}
+		else if (BestIp != 0)
+		{
+			if (StickyPkts >= 2)
+			{
+				g_StickyPeerLastActiveMs = NowMs;
+				const bool bStrongLead = (BestBytes > StickyBytes + (StickyBytes / 2));
+				if (bStrongLead)
+				{
+					if (g_CandidatePeerIp == BestIp && g_CandidatePeerPort == BestPort)
+					{
+						if (NowMs >= g_CandidateSinceMs && (NowMs - g_CandidateSinceMs) >= 1500)
+						{
+							g_StickyPeerIp = BestIp;
+							g_StickyPeerPort = BestPort;
+							g_StickyPeerLastActiveMs = NowMs;
+							g_CandidatePeerIp = 0;
+							g_CandidatePeerPort = 0;
+							g_CandidateSinceMs = 0;
+						}
+					}
+					else
+					{
+						g_CandidatePeerIp = BestIp;
+						g_CandidatePeerPort = BestPort;
+						g_CandidateSinceMs = NowMs;
+					}
+				}
+				else
+				{
+					g_CandidatePeerIp = 0;
+					g_CandidatePeerPort = 0;
+					g_CandidateSinceMs = 0;
+				}
+			}
+			else
+			{
+				// Sticky peer has gone quiet; allow quicker switch once new candidate leads for >= 500 ms
+				if (g_CandidatePeerIp == BestIp && g_CandidatePeerPort == BestPort)
+				{
+					if (NowMs >= g_CandidateSinceMs && (NowMs - g_CandidateSinceMs) >= 500)
+					{
+						g_StickyPeerIp = BestIp;
+						g_StickyPeerPort = BestPort;
+						g_StickyPeerLastActiveMs = NowMs;
+						g_CandidatePeerIp = 0;
+						g_CandidatePeerPort = 0;
+						g_CandidateSinceMs = 0;
+					}
+				}
+				else
+				{
+					g_CandidatePeerIp = BestIp;
+					g_CandidatePeerPort = BestPort;
+					g_CandidateSinceMs = NowMs;
+				}
+			}
+		}
+		else
+		{
+			// No active candidate meeting threshold; hold last sticky peer for up to 6s
+			g_CandidatePeerIp = 0;
+			g_CandidatePeerPort = 0;
+			g_CandidateSinceMs = 0;
+			if (NowMs < g_StickyPeerLastActiveMs || (NowMs - g_StickyPeerLastActiveMs) > 6000)
+			{
+				g_StickyPeerIp = 0;
+				g_StickyPeerPort = 0;
+				g_StickyPeerLastActiveMs = 0;
+			}
+		}
+
+		ChosenIp = g_StickyPeerIp;
+		ChosenPort = g_StickyPeerPort;
 		g_PeerTableLock.clear(std::memory_order_release);
 
-		if (Best.IpHost == 0)
+		if (ChosenIp == 0)
 			return false;
 
 		char Buf[32] = {};
 		snprintf(Buf, sizeof(Buf), "%u.%u.%u.%u",
-			(Best.IpHost >> 24) & 0xFF,
-			(Best.IpHost >> 16) & 0xFF,
-			(Best.IpHost >> 8) & 0xFF,
-			Best.IpHost & 0xFF);
+			(ChosenIp >> 24) & 0xFF,
+			(ChosenIp >> 16) & 0xFF,
+			(ChosenIp >> 8) & 0xFF,
+			ChosenIp & 0xFF);
 		OutIp = Buf;
-		OutPort = Best.Port;
+		OutPort = ChosenPort;
 		return true;
 	}
 
@@ -379,7 +1237,7 @@ namespace
 	{
 		WsHookScope Scope;
 		if (g_TrackUdpPeers.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed) && to && tolen >= 16)
-			RecordPeerSockAddr(to, tolen);
+			RecordPeerSockAddr(to, tolen, (len > 0) ? len : 0);
 		return oSendTo ? oSendTo(s, buf, len, flags, to, tolen) : -1;
 	}
 
@@ -388,7 +1246,17 @@ namespace
 	{
 		WsHookScope Scope;
 		if (g_TrackUdpPeers.load(std::memory_order_relaxed) && !Cleaning.load(std::memory_order_relaxed) && lpTo && iTolen >= 16)
-			RecordPeerSockAddr(lpTo, iTolen);
+		{
+			int TotalBytes = 0;
+			if (lpBuffers && dwBufferCount > 0)
+			{
+				const auto* Bufs = static_cast<const WsaBufMin*>(lpBuffers);
+				const DWORD Cap = (dwBufferCount < 8) ? dwBufferCount : 8;
+				for (DWORD i = 0; i < Cap; ++i)
+					TotalBytes += static_cast<int>(Bufs[i].len);
+			}
+			RecordPeerSockAddr(lpTo, iTolen, TotalBytes);
+		}
 		return oWSASendTo ? oWSASendTo(s, lpBuffers, dwBufferCount, lpNumberOfBytesSent, dwFlags, lpTo, iTolen, lpOverlapped, lpCompletionRoutine) : -1;
 	}
 
@@ -740,16 +1608,49 @@ namespace
 		return Count;
 	}
 
-	bool ReadPlayerStateInfoPod(APlayerState* PS, APlayerController* LocalPC, float* OutPingMs, bool* OutIsLocal)
+	APawn* GetLocalPawnPod(APlayerController* LocalPC)
+	{
+		if (!LocalPC)
+			return nullptr;
+		__try
+		{
+			if (!IsValidUObjectPod(LocalPC))
+				return nullptr;
+			if (LocalPC->AcknowledgedPawn && IsValidUObjectPod(LocalPC->AcknowledgedPawn))
+				return LocalPC->AcknowledgedPawn;
+			if (LocalPC->Pawn && IsValidUObjectPod(LocalPC->Pawn))
+				return LocalPC->Pawn;
+			return nullptr;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return nullptr;
+		}
+	}
+
+	bool ReadPlayerStateInfoPod(
+		APlayerState* PS,
+		APlayerController* LocalPC,
+		AGameStateBase* GS,
+		APawn* LocalPawn,
+		float* OutPingMs,
+		bool* OutIsLocal,
+		bool* OutIsHost,
+		bool* OutIsDead,
+		bool* OutSpectatingMe)
 	{
 		if (OutPingMs) *OutPingMs = 0.0f;
 		if (OutIsLocal) *OutIsLocal = false;
+		if (OutIsHost) *OutIsHost = false;
+		if (OutIsDead) *OutIsDead = false;
+		if (OutSpectatingMe) *OutSpectatingMe = false;
 		if (!PS)
 			return false;
 		__try
 		{
 			if (!IsValidUObjectPod(PS))
 				return false;
+
 			float Ping = PS->GetPingInMilliseconds();
 			if (!std::isfinite(Ping) || Ping <= 0.0f || Ping > 10000.0f)
 			{
@@ -759,8 +1660,160 @@ namespace
 				else
 					Ping = 0.0f;
 			}
+
+			const bool bIsLocal = (LocalPC && IsValidUObjectPod(LocalPC) && LocalPC->PlayerState == PS);
+			UClass* RonPSClass = AReadyOrNotPlayerState::StaticClass();
+			UClass* RonGSClass = AReadyOrNotGameState::StaticClass();
+			UClass* RonCharClass = AReadyOrNotCharacter::StaticClass();
+			UClass* SpectateClass = ASpectatePawn::StaticClass();
+			UClass* BaseSpecClass = ASpectatorPawn::StaticClass();
+			UClass* PCClass = APlayerController::StaticClass();
+
+			bool bIsHost = false;
+			AReadyOrNotPlayerState* RonPS = nullptr;
+			if (RonPSClass && PS->IsA(RonPSClass))
+			{
+				RonPS = static_cast<AReadyOrNotPlayerState*>(PS);
+				bIsHost = RonPS->bHosting;
+			}
+
+			bool bIsDead = false;
+			bool bIsSpectating = (PS->bIsSpectator != 0);
+			APawn* Pawn = PS->PawnPrivate;
+			if (Pawn && IsValidUObjectPod(Pawn))
+			{
+				if ((SpectateClass && Pawn->IsA(SpectateClass)) || (BaseSpecClass && Pawn->IsA(BaseSpecClass)))
+				{
+					bIsDead = true;
+					bIsSpectating = true;
+				}
+				else if (RonCharClass && Pawn->IsA(RonCharClass))
+				{
+					if (static_cast<AReadyOrNotCharacter*>(Pawn)->IsDeadOrUnconscious())
+						bIsDead = true;
+				}
+			}
+			else
+			{
+				if (bIsSpectating)
+				{
+					bIsDead = true;
+				}
+				else if (RonPS && RonPS->LastCharacter && IsValidUObjectPod(RonPS->LastCharacter))
+				{
+					if (RonPS->LastCharacter->IsDeadOrUnconscious())
+						bIsDead = true;
+				}
+			}
+
+			bool bSpectatingMe = false;
+			if (!bIsLocal && LocalPawn && IsValidUObjectPod(LocalPawn) && (bIsSpectating || bIsDead))
+			{
+				AReadyOrNotGameState* RonGS = (GS && IsValidUObjectPod(GS) && RonGSClass && GS->IsA(RonGSClass))
+					? static_cast<AReadyOrNotGameState*>(GS)
+					: nullptr;
+
+				ASpectatePawn* SpectPawn = nullptr;
+				if (Pawn && IsValidUObjectPod(Pawn) && SpectateClass && Pawn->IsA(SpectateClass))
+				{
+					SpectPawn = static_cast<ASpectatePawn*>(Pawn);
+				}
+				else if (RonGS)
+				{
+					const int32 NumSpec = RonGS->SpectatePawns.Num();
+					if (NumSpec > 0 && NumSpec <= 32)
+					{
+						for (int32 s = 0; s < NumSpec; ++s)
+						{
+							ASpectatePawn* SP = RonGS->SpectatePawns[s];
+							if (SP && IsValidUObjectPod(SP) && SP->PlayerState == PS)
+							{
+								SpectPawn = SP;
+								break;
+							}
+						}
+					}
+				}
+
+				// Check 1: Direct ViewTarget on ASpectatePawn
+				if (SpectPawn && SpectPawn->CurrentViewTarget == LocalPawn)
+				{
+					bSpectatingMe = true;
+				}
+
+				// Check 2: Host-side APlayerController::GetViewTarget()
+				if (!bSpectatingMe)
+				{
+					AController* Ctrl = (SpectPawn && SpectPawn->Controller && IsValidUObjectPod(SpectPawn->Controller))
+						? SpectPawn->Controller
+						: nullptr;
+					if (!Ctrl)
+					{
+						AActor* OwnerActor = PS->GetOwner();
+						if (OwnerActor && IsValidUObjectPod(OwnerActor) && PCClass && OwnerActor->IsA(PCClass))
+							Ctrl = static_cast<AController*>(OwnerActor);
+					}
+					if (Ctrl && IsValidUObjectPod(Ctrl) && Ctrl != LocalPC && PCClass && Ctrl->IsA(PCClass))
+					{
+						if (static_cast<APlayerController*>(Ctrl)->GetViewTarget() == LocalPawn)
+							bSpectatingMe = true;
+					}
+				}
+
+				// Check 3: Replicated attachment or tight proximity fallback on Client
+				if (!bSpectatingMe && SpectPawn)
+				{
+					if (SpectPawn->GetAttachParentActor() == LocalPawn)
+					{
+						bSpectatingMe = true;
+					}
+					else
+					{
+						const FVector SpecLoc = SpectPawn->K2_GetActorLocation();
+						const FVector MyLoc = LocalPawn->K2_GetActorLocation();
+						const double Dx = SpecLoc.X - MyLoc.X;
+						const double Dy = SpecLoc.Y - MyLoc.Y;
+						const double Dz = SpecLoc.Z - MyLoc.Z;
+						const double MyDistSq = Dx * Dx + Dy * Dy + Dz * Dz;
+						if (MyDistSq < (150.0 * 150.0))
+						{
+							bool bLocalIsClosest = true;
+							if (RonGS)
+							{
+								const int32 NumChars = RonGS->AllPlayerCharacters.Num();
+								if (NumChars > 0 && NumChars <= 32)
+								{
+									for (int32 c = 0; c < NumChars; ++c)
+									{
+										APlayerCharacter* Other = RonGS->AllPlayerCharacters[c];
+										if (!Other || Other == LocalPawn || !IsValidUObjectPod(Other))
+											continue;
+										if (Other->IsDeadOrUnconscious())
+											continue;
+										const FVector OtherLoc = Other->K2_GetActorLocation();
+										const double OdX = SpecLoc.X - OtherLoc.X;
+										const double OdY = SpecLoc.Y - OtherLoc.Y;
+										const double OdZ = SpecLoc.Z - OtherLoc.Z;
+										if ((OdX * OdX + OdY * OdY + OdZ * OdZ) <= MyDistSq)
+										{
+											bLocalIsClosest = false;
+											break;
+										}
+									}
+								}
+							}
+							if (bLocalIsClosest)
+								bSpectatingMe = true;
+						}
+					}
+				}
+			}
+
 			if (OutPingMs) *OutPingMs = Ping;
-			if (OutIsLocal) *OutIsLocal = (LocalPC && IsValidUObjectPod(LocalPC) && LocalPC->PlayerState == PS);
+			if (OutIsLocal) *OutIsLocal = bIsLocal;
+			if (OutIsHost) *OutIsHost = bIsHost;
+			if (OutIsDead) *OutIsDead = bIsDead;
+			if (OutSpectatingMe) *OutSpectatingMe = bSpectatingMe;
 			return true;
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
@@ -1726,7 +2779,9 @@ namespace
 			A.HighPingSmoothing == B.HighPingSmoothing &&
 			A.SteamForceIceP2P == B.SteamForceIceP2P &&
 			A.SteamAutoBestRelay == B.SteamAutoBestRelay &&
-			A.SteamRelayCluster == B.SteamRelayCluster;
+			A.SteamRelayCluster == B.SteamRelayCluster &&
+			A.EosRelayControl == B.EosRelayControl &&
+			A.EosEnlargePacketQueue == B.EosEnlargePacketQueue;
 	}
 
 	void PublishTelemetry(UWorld* LiveWorld, int PatchedDriversCount, uint64_t NowMs)
@@ -1807,6 +2862,13 @@ namespace
 		Snap.bSteamIceApplied = g_SteamIceApplied;
 		Snap.ActiveSteamRelayCluster = g_ActiveSteamCluster;
 		Snap.TopSteamPops = g_CachedTopSteamPops;
+		Snap.bEosP2PAvailable = g_EosApi.bAvailable && (g_EosP2PHandle.load(std::memory_order_relaxed) != nullptr);
+		Snap.EosNatType = g_EosNatType.load(std::memory_order_relaxed);
+		Snap.EosActiveRelayControl = g_EosActiveRelayControl.load(std::memory_order_relaxed);
+		Snap.EosConnectionType = g_EosConnectionType.load(std::memory_order_relaxed);
+		Snap.EosDirectUpgrades = g_EosDirectUpgrades.load(std::memory_order_relaxed);
+		Snap.EosQueueInMaxBytes = g_EosQueueInMaxBytes.load(std::memory_order_relaxed);
+		Snap.EosQueueOutMaxBytes = g_EosQueueOutMaxBytes.load(std::memory_order_relaxed);
 		Snap.HostShieldBlockedCount = g_HostShieldBlockedCount.load(std::memory_order_relaxed);
 		{
 			std::lock_guard<std::mutex> ShieldLock(g_HostShieldMutex);
@@ -1850,29 +2912,59 @@ namespace
 			}
 		}
 
-		if (bAllowPE && GVars.GameState && NetworkSettings.ShowHudPlayers &&
-			(NetworkSettings.ShowNetworkHUD || GUI::ShowMenu))
+		if (bAllowPE && GVars.GameState && (NetworkSettings.ShowNetworkHUD || GUI::ShowMenu))
 		{
+			APawn* LocalPawn = GetLocalPawnPod(GVars.PlayerController);
 			APlayerState* States[16] = {};
 			const int StateCount = GatherRoomPlayerStatesPod(GVars.GameState, States, 16);
 			Snap.RoomPlayers.reserve(StateCount);
+			int AliveNonBotCount = 0;
 			for (int i = 0; i < StateCount; ++i)
 			{
 				APlayerState* PS = States[i];
 				float PingMs = 0.0f;
 				bool bIsLocal = false;
-				if (!ReadPlayerStateInfoPod(PS, GVars.PlayerController, &PingMs, &bIsLocal))
+				bool bPsHost = false;
+				bool bIsDead = false;
+				bool bSpectatingMe = false;
+				if (!ReadPlayerStateInfoPod(PS, GVars.PlayerController, GVars.GameState, LocalPawn, &PingMs, &bIsLocal, &bPsHost, &bIsDead, &bSpectatingMe))
 					continue;
 				std::string Name = ReadPlayerStateNameSafe(PS);
 				if (Name.empty())
 					Name = "Player";
 
+				if (bIsLocal)
+					Snap.bLocalPlayerDead = bIsDead;
+				if (!bIsDead)
+					++AliveNonBotCount;
+
 				NetworkPlayerEntry Entry;
 				Entry.Name = std::move(Name);
 				Entry.PingMs = PingMs;
 				Entry.bIsLocal = bIsLocal;
-				Entry.bIsHost = (bIsLocal && Snap.bIsHost) || (!bIsLocal && Snap.bIsClient && PingMs < 0.5f);
+				Entry.bIsHost = bPsHost || (bIsLocal && Snap.bIsHost) || (!bIsLocal && Snap.bIsClient && PingMs < 0.5f);
+				Entry.bIsDead = bIsDead;
+				Entry.bSpectatingMe = bSpectatingMe;
 				Snap.RoomPlayers.push_back(std::move(Entry));
+			}
+
+			// Last-man-standing inference: if local player is the sole alive human, dead teammates are spectating us
+			if (!Snap.bLocalPlayerDead && AliveNonBotCount == 1)
+			{
+				for (auto& Entry : Snap.RoomPlayers)
+				{
+					if (!Entry.bIsLocal && Entry.bIsDead)
+						Entry.bSpectatingMe = true;
+				}
+			}
+
+			if (!Snap.bLocalPlayerDead)
+			{
+				for (const auto& Entry : Snap.RoomPlayers)
+				{
+					if (!Entry.bIsLocal && Entry.bSpectatingMe)
+						Snap.SpectatingMePlayers.push_back(Entry.Name);
+				}
 			}
 		}
 
@@ -1921,6 +3013,8 @@ void Cheats::ResetNetworkStabilizerWorldState()
 	g_LastLoggedDriver = nullptr;
 	g_CachedEosHostRegion.clear();
 	g_LastEosRegionQueryMs = 0;
+	g_EosConnectionType.store(0, std::memory_order_release);
+	g_EosDirectUpgrades.store(0, std::memory_order_release);
 	g_TrackUdpPeers.store(false, std::memory_order_relaxed);
 	ClearPeerTable();
 }
@@ -1932,6 +3026,9 @@ void Cheats::RestoreNetworkStabilizerNow()
 		RestoreAllLocked();
 	}
 	ResetSteamConfigToDefaults();
+	if (EOS_HP2P Handle = g_EosP2PHandle.load(std::memory_order_acquire))
+		RestoreEosP2PConfigOnGameThread(Handle);
+	g_EosRestoreRequested.store(true, std::memory_order_release);
 	g_WasStabilizerEnabled = false;
 	g_WasHighPingSmoothing = false;
 	g_LastApplySig = NetworkApplySignature{};
@@ -1941,6 +3038,61 @@ void Cheats::RestoreNetworkStabilizerNow()
 void Cheats::RefreshSteamPopPings()
 {
 	g_SteamPopRefreshRequested.store(true, std::memory_order_release);
+}
+
+void Cheats::RefreshEosNatType()
+{
+	g_EosNatRefreshRequested.store(true, std::memory_order_release);
+}
+
+void Cheats::ShutdownEosP2P()
+{
+	EOS_HP2P Handle = g_EosP2PHandle.load(std::memory_order_acquire);
+	if (Handle)
+		RestoreEosP2PConfigOnGameThread(Handle);
+	RemoveEosNotificationsOnGameThread();
+	g_EosP2PHandle.store(nullptr, std::memory_order_release);
+	g_EosLocalUserId.store(nullptr, std::memory_order_release);
+	g_EosConnectionType.store(0, std::memory_order_release);
+	g_EosDirectUpgrades.store(0, std::memory_order_release);
+	g_EosInitialNatQueried = false;
+}
+
+bool Cheats::HasActiveEosNotifications()
+{
+	return g_EosHasActiveNotifications.load(std::memory_order_acquire);
+}
+
+bool Hooks::HookEosP2P()
+{
+	ResolveEosP2PApi();
+	if (!g_EosApi.SendPacketFn && !g_EosApi.GetNextRecvSizeFn)
+	{
+		DX12::Log("[Init] HookEosP2P: EOSSDK-Win64-Shipping.dll not loaded or exports missing");
+		return false;
+	}
+
+	MH_STATUS c1 = MH_ERROR_DISABLED, e1 = MH_ERROR_DISABLED;
+	if (g_EosApi.SendPacketFn)
+	{
+		c1 = MH_CreateHook(g_EosApi.SendPacketFn, &hkEosP2PSendPacket, reinterpret_cast<void**>(&oEosSendPacket));
+		if (c1 == MH_OK || c1 == MH_ERROR_ALREADY_CREATED)
+			e1 = MH_QueueEnableHook(g_EosApi.SendPacketFn);
+	}
+
+	MH_STATUS c2 = MH_ERROR_DISABLED, e2 = MH_ERROR_DISABLED;
+	if (g_EosApi.GetNextRecvSizeFn)
+	{
+		c2 = MH_CreateHook(g_EosApi.GetNextRecvSizeFn, &hkEosP2PGetNextReceivedPacketSize, reinterpret_cast<void**>(&oEosGetNextRecvSize));
+		if (c2 == MH_OK || c2 == MH_ERROR_ALREADY_CREATED)
+			e2 = MH_QueueEnableHook(g_EosApi.GetNextRecvSizeFn);
+	}
+
+	DX12::Log("[Init] HookEosP2P SendPacket=%p(%d/%d) GetNextRecvSize=%p(%d/%d) apiAvail=%d",
+		g_EosApi.SendPacketFn, (int)c1, (int)e1,
+		g_EosApi.GetNextRecvSizeFn, (int)c2, (int)e2,
+		(int)g_EosApi.bAvailable);
+	return (e1 == MH_OK || e2 == MH_OK);
 }
 
 void Cheats::ShutdownNetworkGeoIpWorker()
@@ -2088,14 +3240,40 @@ void Cheats::UpdateNetworkStabilizer()
 	CurSig.SteamForceIceP2P = NetworkSettings.SteamForceIceP2P;
 	CurSig.SteamAutoBestRelay = NetworkSettings.SteamAutoBestRelay;
 	CurSig.SteamRelayCluster = TextVars.SteamRelayCluster;
+	CurSig.EosRelayControl = NetworkSettings.EosRelayControl;
+	CurSig.EosEnlargePacketQueue = NetworkSettings.EosEnlargePacketQueue;
 
 	const bool bSigChanged = !SignatureMatches(CurSig, g_LastApplySig);
 	const bool bNeedTelemetry = NetworkSettings.ShowNetworkHUD || GUI::ShowMenu;
 	const bool bForcePopRefresh = g_SteamPopRefreshRequested.exchange(false, std::memory_order_acq_rel);
+	const bool bForceEosNatRefresh = g_EosNatRefreshRequested.exchange(false, std::memory_order_acq_rel);
 
-	if (!bSigChanged && !bWorldChanged && !bForcePopRefresh && (NowMs - g_LastUpdateMs) < 250)
+	if (!bSigChanged && !bWorldChanged && !bForcePopRefresh && !bForceEosNatRefresh && (NowMs - g_LastUpdateMs) < 250)
 		return;
 	g_LastUpdateMs = NowMs;
+
+	// Schedule EOS P2P control / notification sync on UE GameThread
+	ResolveEosP2PApi();
+	const bool bHasEosSession = g_EosApi.bAvailable &&
+		(g_EosP2PHandle.load(std::memory_order_relaxed) != nullptr) &&
+		(g_EosLocalUserId.load(std::memory_order_relaxed) != nullptr);
+	const bool bEosPeriodic = (g_LastEosPollMs == 0 || (NowMs - g_LastEosPollMs) >= 2000);
+	if (bHasEosSession && (bForceEosNatRefresh || bSigChanged || bWorldChanged || bEosPeriodic))
+	{
+		bool Expected = false;
+		if (g_EosSyncQueued.compare_exchange_strong(Expected, true, std::memory_order_acq_rel))
+		{
+			g_LastEosPollMs = NowMs;
+			const bool bEosEnabled = CVars.NetworkStabilizer;
+			const int EosRc = NetworkSettings.EosRelayControl;
+			const bool bEosQueue = NetworkSettings.EosEnlargePacketQueue;
+			Cheats::EnqueueGameThreadAction([bEosEnabled, EosRc, bEosQueue, bForceEosNatRefresh]()
+			{
+				SyncEosP2POnGameThread(bEosEnabled, EosRc, bEosQueue, bForceEosNatRefresh);
+				g_EosSyncQueued.store(false, std::memory_order_release);
+			});
+		}
+	}
 
 	// Resolve & refresh SteamNetworkingUtils004 POP ping data when needed
 	CacheHostShieldFunctionIndicesPod();
@@ -2327,6 +3505,7 @@ void Cheats::UpdateNetworkStabilizer()
 		std::lock_guard<std::mutex> Lock(g_NetBackupMutex);
 		RestoreAllLocked();
 		ResetSteamConfigToDefaults();
+		g_EosRestoreRequested.store(true, std::memory_order_release);
 		g_WasStabilizerEnabled = false;
 		g_WasHighPingSmoothing = false;
 		g_LastApplySig = CurSig;
@@ -2427,11 +3606,33 @@ void Cheats::RenderNetworkHUD()
 			ImGui::TextColored(ImVec4(0.75f, 0.75f, 0.75f, 1.0f), "%s", Localization::T("NET_BADGE_STANDBY"));
 		}
 
+		if (Snap.bEosP2PAvailable)
+		{
+			const char* NatShort = "NAT?";
+			ImVec4 NatColor = ImVec4(0.75f, 0.75f, 0.75f, 1.0f);
+			if (Snap.EosNatType == 1) { NatShort = "Open/NAT1"; NatColor = ImVec4(0.3f, 1.0f, 0.45f, 1.0f); }
+			else if (Snap.EosNatType == 2) { NatShort = "Mod/NAT2"; NatColor = ImVec4(1.0f, 0.85f, 0.2f, 1.0f); }
+			else if (Snap.EosNatType == 3) { NatShort = "Strict/NAT3"; NatColor = ImVec4(1.0f, 0.35f, 0.35f, 1.0f); }
+
+			ImGui::TextColored(NatColor, "EOS: %s", NatShort);
+			if (Snap.EosConnectionType == 1)
+			{
+				ImGui::SameLine();
+				ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.45f, 1.0f), "%s", Localization::T("NET_LINK_DIRECT"));
+			}
+			else if (Snap.EosConnectionType == 2)
+			{
+				ImGui::SameLine();
+				ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "%s", Localization::T("NET_LINK_RELAY"));
+			}
+		}
+
 		if (Snap.bIsClient && NetworkSettings.EnableHostGeoIp && !Snap.HostIp.empty())
 		{
 			if (!Snap.HostCountry.empty())
 			{
-				const char* LinkTag = Snap.bHostIpLikelyRelay
+				const bool bIsRelay = (Snap.EosConnectionType == 2) || (Snap.EosConnectionType == 0 && Snap.bHostIpLikelyRelay);
+				const char* LinkTag = bIsRelay
 					? Localization::T("NET_LINK_RELAY")
 					: Localization::T("NET_LINK_DIRECT");
 				if (!Snap.HostCity.empty())
@@ -2475,13 +3676,58 @@ void Cheats::RenderNetworkHUD()
 			else if (P.PingMs >= 100.0f)
 				PingColor = ImVec4(1.0f, 0.85f, 0.2f, 1.0f);
 
-			if (Tag[0] != '\0')
-				ImGui::Text("%s %s", P.Name.c_str(), Tag);
+			if (P.bIsDead)
+			{
+				ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 0.85f), "%s", P.Name.c_str());
+				const ImVec2 Min = ImGui::GetItemRectMin();
+				const ImVec2 Max = ImGui::GetItemRectMax();
+				const float MidY = (Min.y + Max.y) * 0.5f;
+				ImGui::GetWindowDrawList()->AddLine(
+					ImVec2(Min.x - 1.0f, MidY),
+					ImVec2(Max.x + 1.0f, MidY),
+					IM_COL32(235, 75, 75, 230),
+					1.5f);
+			}
 			else
+			{
 				ImGui::TextUnformatted(P.Name.c_str());
+			}
+
+			if (Tag[0] != '\0')
+			{
+				ImGui::SameLine();
+				if (P.bIsDead)
+					ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 0.8f), "%s", Tag);
+				else
+					ImGui::TextUnformatted(Tag);
+			}
+
+			if (!Snap.bLocalPlayerDead && P.bSpectatingMe)
+			{
+				ImGui::SameLine();
+				ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.25f, 1.0f), "%s", Localization::T("NET_TAG_SPECTATING"));
+			}
+
 			ImGui::SameLine();
 			ImGui::TextColored(PingColor, "- %.0f ms", P.PingMs);
 		}
+	}
+
+	if (!Snap.bLocalPlayerDead && !Snap.SpectatingMePlayers.empty())
+	{
+		ImGui::Separator();
+		std::string Joined;
+		for (size_t i = 0; i < Snap.SpectatingMePlayers.size(); ++i)
+		{
+			if (i > 0) Joined += ", ";
+			Joined += Snap.SpectatingMePlayers[i];
+		}
+		ImGui::TextColored(
+			ImVec4(1.0f, 0.85f, 0.2f, 1.0f),
+			"%s (%d): %s",
+			Localization::T("NET_HUD_SPECTATING_ME"),
+			static_cast<int>(Snap.SpectatingMePlayers.size()),
+			Joined.c_str());
 	}
 
 	ImGui::End();

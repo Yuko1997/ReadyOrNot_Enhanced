@@ -392,6 +392,10 @@ void GUI::RenderMenu()
 				Cheats::EnqueueGameThreadAction([]() { Cheats::ReportAllToTOC(); });
 			AddDefaultTooltip(Localization::T("REPORT_ALL_TO_TOC_TOOLTIP"));
 
+			if (ImGui::Button(Localization::T("FORCE_ALL_READY")))
+				Cheats::EnqueueGameThreadAction([]() { Cheats::ForceAllReady(); });
+			AddDefaultTooltip(Localization::T("FORCE_ALL_READY_TOOLTIP"));
+
 			if (ImGui::Button(Localization::T("AUTO_WIN")))
 				Cheats::EnqueueGameThreadAction([]() { Cheats::AutoWin(); });
 
@@ -474,93 +478,160 @@ void GUI::RenderMenu()
 
 			const NetworkTelemetrySnapshot Snap = Cheats::GetNetworkTelemetrySnapshot();
 
-			ImGui::SeparatorText(Localization::T("NET_STEAM_P2P_SECTION"));
-			ImGui::Checkbox(Localization::T("NET_STEAM_FORCE_ICE"), &NetworkSettings.SteamForceIceP2P);
-			AddDefaultTooltip(Localization::T("NET_STEAM_FORCE_ICE_TOOLTIP"));
-
-			ImGui::Checkbox(Localization::T("NET_STEAM_AUTO_BEST_RELAY"), &NetworkSettings.SteamAutoBestRelay);
-			AddDefaultTooltip(Localization::T("NET_STEAM_AUTO_BEST_RELAY_TOOLTIP"));
-
-			const char* CurrentClusterPreview = TextVars.SteamRelayCluster.empty()
-				? Localization::T("NET_STEAM_AUTO_CLUSTER")
-				: TextVars.SteamRelayCluster.c_str();
-			if (ImGui::BeginCombo(Localization::T("NET_STEAM_RELAY_CLUSTER"), CurrentClusterPreview))
-			{
-				const bool bIsAuto = TextVars.SteamRelayCluster.empty();
-				if (ImGui::Selectable(Localization::T("NET_STEAM_AUTO_CLUSTER"), bIsAuto))
-				{
-					TextVars.SteamRelayCluster.clear();
-				}
-				if (bIsAuto)
-					ImGui::SetItemDefaultFocus();
-
-				for (const auto& Pop : Snap.TopSteamPops)
-				{
-					char ItemLabel[64] = {};
-					snprintf(ItemLabel, sizeof(ItemLabel), "%s (%d ms)", Pop.Code.c_str(), Pop.PingMs);
-					const bool bSelected = (TextVars.SteamRelayCluster == Pop.Code);
-					if (ImGui::Selectable(ItemLabel, bSelected))
-					{
-						TextVars.SteamRelayCluster = Pop.Code;
-						NetworkSettings.SteamAutoBestRelay = false;
-					}
-					if (bSelected)
-						ImGui::SetItemDefaultFocus();
-				}
-				ImGui::EndCombo();
-			}
-
-			if (ImGui::Button(Localization::T("NET_STEAM_REFRESH_POPS")))
-				Cheats::RefreshSteamPopPings();
-			ImGui::SameLine();
-			if (ImGui::Button(Localization::T("NET_STEAM_RESET_AUTO")))
-			{
-				TextVars.SteamRelayCluster.clear();
-				NetworkSettings.SteamAutoBestRelay = false;
-			}
-
-			if (!Snap.bSteamUtilsAvailable)
+			ImGui::SeparatorText(Localization::T("NET_EOS_P2P_SECTION"));
+			if (!Snap.bEosP2PAvailable)
 			{
 				ImGui::TextColored(ImVec4(0.75f, 0.75f, 0.75f, 1.0f), "%s: %s",
-					Localization::T("NET_STEAM_SDR_STATUS"),
-					Localization::T("NET_STEAM_UNAVAILABLE"));
+					Localization::T("NET_EOS_STATUS"),
+					Localization::T("NET_EOS_WAITING"));
 			}
 			else
 			{
-				const char* SdrStatusText = (Snap.SteamRelayStatus >= 100)
-					? Localization::T("NET_STEAM_READY")
-					: Localization::T("NET_STEAM_PROBING");
-				const char* ActiveClusterText = Snap.ActiveSteamRelayCluster.empty()
-					? Localization::T("NET_STEAM_AUTO_CLUSTER")
-					: Snap.ActiveSteamRelayCluster.c_str();
-				ImGui::Text("%s: %s | %s: %s",
-					Localization::T("NET_STEAM_SDR_STATUS"), SdrStatusText,
-					Localization::T("NET_STEAM_ACTIVE_CLUSTER"), ActiveClusterText);
+				const char* NatText = Localization::T("NET_EOS_NAT_UNKNOWN");
+				ImVec4 NatColor = ImVec4(0.75f, 0.75f, 0.75f, 1.0f);
+				if (Snap.EosNatType == 1) { NatText = Localization::T("NET_EOS_NAT_OPEN"); NatColor = ImVec4(0.3f, 1.0f, 0.45f, 1.0f); }
+				else if (Snap.EosNatType == 2) { NatText = Localization::T("NET_EOS_NAT_MODERATE"); NatColor = ImVec4(1.0f, 0.85f, 0.2f, 1.0f); }
+				else if (Snap.EosNatType == 3) { NatText = Localization::T("NET_EOS_NAT_STRICT"); NatColor = ImVec4(1.0f, 0.35f, 0.35f, 1.0f); }
 
-				const size_t ShowCount = (Snap.TopSteamPops.size() < 6) ? Snap.TopSteamPops.size() : 6;
-				if (ShowCount > 0)
+				ImGui::Text("%s: %s | %s:",
+					Localization::T("NET_EOS_STATUS"), Localization::T("NET_EOS_READY"),
+					Localization::T("NET_EOS_NAT_TYPE"));
+				ImGui::SameLine();
+				ImGui::TextColored(NatColor, "%s", NatText);
+				ImGui::SameLine();
+				if (ImGui::SmallButton(Localization::T("NET_EOS_REFRESH_NAT")))
+					Cheats::RefreshEosNatType();
+
+				const char* ConnText = Localization::T("NET_EOS_LINK_IDLE");
+				ImVec4 ConnColor = ImVec4(0.75f, 0.75f, 0.75f, 1.0f);
+				if (Snap.EosConnectionType == 1) { ConnText = Localization::T("NET_EOS_LINK_DIRECT"); ConnColor = ImVec4(0.3f, 1.0f, 0.45f, 1.0f); }
+				else if (Snap.EosConnectionType == 2) { ConnText = Localization::T("NET_EOS_LINK_RELAY"); ConnColor = ImVec4(1.0f, 0.65f, 0.2f, 1.0f); }
+
+				ImGui::Text("%s:", Localization::T("NET_EOS_LINK_TYPE"));
+				ImGui::SameLine();
+				ImGui::TextColored(ConnColor, "%s", ConnText);
+				if (Snap.EosDirectUpgrades > 0)
 				{
-					ImGui::TextUnformatted(Localization::T("NET_STEAM_TOP_POPS"));
-					for (size_t i = 0; i < ShowCount; ++i)
-					{
-						if (i > 0)
-							ImGui::SameLine();
-						const auto& Pop = Snap.TopSteamPops[i];
-						char BtnLabel[48] = {};
-						snprintf(BtnLabel, sizeof(BtnLabel), "%s %dms", Pop.Code.c_str(), Pop.PingMs);
-						ImVec4 BtnColor = ImVec4(0.2f, 0.65f, 0.3f, 0.85f);
-						if (Pop.PingMs >= 150)
-							BtnColor = ImVec4(0.75f, 0.25f, 0.25f, 0.85f);
-						else if (Pop.PingMs >= 80)
-							BtnColor = ImVec4(0.75f, 0.6f, 0.15f, 0.85f);
+					ImGui::SameLine();
+					ImGui::Text("(%s: %d)", Localization::T("NET_EOS_UPGRADES"), Snap.EosDirectUpgrades);
+				}
 
-						ImGui::PushStyleColor(ImGuiCol_Button, BtnColor);
-						if (ImGui::SmallButton(BtnLabel))
+				if (Snap.EosQueueInMaxBytes > 0 || Snap.EosQueueOutMaxBytes > 0)
+				{
+					ImGui::Text("%s: %.1f / %.1f MB",
+						Localization::T("NET_EOS_QUEUE_INFO"),
+						Snap.EosQueueInMaxBytes / (1024.0 * 1024.0),
+						Snap.EosQueueOutMaxBytes / (1024.0 * 1024.0));
+				}
+			}
+
+			const char* EosRelayLabels[3] = {
+				Localization::T("NET_EOS_RC_NO_RELAYS"),
+				Localization::T("NET_EOS_RC_ALLOW_RELAYS"),
+				Localization::T("NET_EOS_RC_FORCE_RELAYS")
+			};
+			if (NetworkSettings.EosRelayControl < 0 || NetworkSettings.EosRelayControl > 2)
+				NetworkSettings.EosRelayControl = 1;
+			if (ImGui::Combo(Localization::T("NET_EOS_RELAY_CONTROL"), &NetworkSettings.EosRelayControl, EosRelayLabels, 3))
+			{
+				if (MiscSettings.ShouldAutoSave)
+					ConfigManager::SaveSettings();
+			}
+			AddDefaultTooltip(Localization::T("NET_EOS_RELAY_CONTROL_TOOLTIP"));
+
+			if (ImGui::Checkbox(Localization::T("NET_EOS_ENLARGE_QUEUE"), &NetworkSettings.EosEnlargePacketQueue) && MiscSettings.ShouldAutoSave)
+				ConfigManager::SaveSettings();
+			AddDefaultTooltip(Localization::T("NET_EOS_ENLARGE_QUEUE_TOOLTIP"));
+
+			if (ImGui::CollapsingHeader(Localization::T("NET_STEAM_P2P_SECTION")))
+			{
+				ImGui::Checkbox(Localization::T("NET_STEAM_FORCE_ICE"), &NetworkSettings.SteamForceIceP2P);
+				AddDefaultTooltip(Localization::T("NET_STEAM_FORCE_ICE_TOOLTIP"));
+
+				ImGui::Checkbox(Localization::T("NET_STEAM_AUTO_BEST_RELAY"), &NetworkSettings.SteamAutoBestRelay);
+				AddDefaultTooltip(Localization::T("NET_STEAM_AUTO_BEST_RELAY_TOOLTIP"));
+
+				const char* CurrentClusterPreview = TextVars.SteamRelayCluster.empty()
+					? Localization::T("NET_STEAM_AUTO_CLUSTER")
+					: TextVars.SteamRelayCluster.c_str();
+				if (ImGui::BeginCombo(Localization::T("NET_STEAM_RELAY_CLUSTER"), CurrentClusterPreview))
+				{
+					const bool bIsAuto = TextVars.SteamRelayCluster.empty();
+					if (ImGui::Selectable(Localization::T("NET_STEAM_AUTO_CLUSTER"), bIsAuto))
+					{
+						TextVars.SteamRelayCluster.clear();
+					}
+					if (bIsAuto)
+						ImGui::SetItemDefaultFocus();
+
+					for (const auto& Pop : Snap.TopSteamPops)
+					{
+						char ItemLabel[64] = {};
+						snprintf(ItemLabel, sizeof(ItemLabel), "%s (%d ms)", Pop.Code.c_str(), Pop.PingMs);
+						const bool bSelected = (TextVars.SteamRelayCluster == Pop.Code);
+						if (ImGui::Selectable(ItemLabel, bSelected))
 						{
 							TextVars.SteamRelayCluster = Pop.Code;
 							NetworkSettings.SteamAutoBestRelay = false;
 						}
-						ImGui::PopStyleColor();
+						if (bSelected)
+							ImGui::SetItemDefaultFocus();
+					}
+					ImGui::EndCombo();
+				}
+
+				if (ImGui::Button(Localization::T("NET_STEAM_REFRESH_POPS")))
+					Cheats::RefreshSteamPopPings();
+				ImGui::SameLine();
+				if (ImGui::Button(Localization::T("NET_STEAM_RESET_AUTO")))
+				{
+					TextVars.SteamRelayCluster.clear();
+					NetworkSettings.SteamAutoBestRelay = false;
+				}
+
+				if (!Snap.bSteamUtilsAvailable)
+				{
+					ImGui::TextColored(ImVec4(0.75f, 0.75f, 0.75f, 1.0f), "%s: %s",
+						Localization::T("NET_STEAM_SDR_STATUS"),
+						Localization::T("NET_STEAM_UNAVAILABLE"));
+				}
+				else
+				{
+					const char* SdrStatusText = (Snap.SteamRelayStatus >= 100)
+						? Localization::T("NET_STEAM_READY")
+						: Localization::T("NET_STEAM_PROBING");
+					const char* ActiveClusterText = Snap.ActiveSteamRelayCluster.empty()
+						? Localization::T("NET_STEAM_AUTO_CLUSTER")
+						: Snap.ActiveSteamRelayCluster.c_str();
+					ImGui::Text("%s: %s | %s: %s",
+						Localization::T("NET_STEAM_SDR_STATUS"), SdrStatusText,
+						Localization::T("NET_STEAM_ACTIVE_CLUSTER"), ActiveClusterText);
+
+					const size_t ShowCount = (Snap.TopSteamPops.size() < 6) ? Snap.TopSteamPops.size() : 6;
+					if (ShowCount > 0)
+					{
+						ImGui::TextUnformatted(Localization::T("NET_STEAM_TOP_POPS"));
+						for (size_t i = 0; i < ShowCount; ++i)
+						{
+							if (i > 0)
+								ImGui::SameLine();
+							const auto& Pop = Snap.TopSteamPops[i];
+							char BtnLabel[48] = {};
+							snprintf(BtnLabel, sizeof(BtnLabel), "%s %dms", Pop.Code.c_str(), Pop.PingMs);
+							ImVec4 BtnColor = ImVec4(0.2f, 0.65f, 0.3f, 0.85f);
+							if (Pop.PingMs >= 150)
+								BtnColor = ImVec4(0.75f, 0.25f, 0.25f, 0.85f);
+							else if (Pop.PingMs >= 80)
+								BtnColor = ImVec4(0.75f, 0.6f, 0.15f, 0.85f);
+
+							ImGui::PushStyleColor(ImGuiCol_Button, BtnColor);
+							if (ImGui::SmallButton(BtnLabel))
+							{
+								TextVars.SteamRelayCluster = Pop.Code;
+								NetworkSettings.SteamAutoBestRelay = false;
+							}
+							ImGui::PopStyleColor();
+						}
 					}
 				}
 			}
@@ -627,7 +698,8 @@ void GUI::RenderMenu()
 						{
 							if (!Snap.HostCountry.empty())
 							{
-								const char* LinkType = Snap.bHostIpLikelyRelay
+								const bool bIsRelay = (Snap.EosConnectionType == 2) || (Snap.EosConnectionType == 0 && Snap.bHostIpLikelyRelay);
+								const char* LinkType = bIsRelay
 									? Localization::T("NET_LINK_RELAY")
 									: Localization::T("NET_LINK_DIRECT");
 								if (!Snap.HostCity.empty())

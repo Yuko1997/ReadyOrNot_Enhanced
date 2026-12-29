@@ -8,6 +8,7 @@ inline std::atomic<bool> g_OverlayPausedForWorldGrace{ false };
 inline std::atomic<bool> g_CanDrawReticle{ false };
 inline std::atomic<int32> g_ReceiveDrawHUDNameIdx{ 0 };
 inline std::atomic<bool> g_HasPendingGameThreadActions{ false };
+inline std::atomic<bool> g_TeardownPending{ false };
 inline std::atomic<bool> g_HasPendingEvidence{ false };
 inline std::atomic<bool> g_HasPendingArrests{ false };
 inline std::atomic<bool> g_HasPendingReports{ false };
@@ -164,6 +165,8 @@ struct NetworkSettingsStruct
 	bool HostDisconnectShield = true;
 	bool EnableHostGeoIp = true;
 	bool ShowHudPlayers = true;
+	int EosRelayControl = 1; // 0 = NoRelays, 1 = AllowRelays (default), 2 = ForceRelays
+	bool EosEnlargePacketQueue = true;
 	ImVec2 HudPosition = ImVec2(20.0f, 20.0f);
 } inline NetworkSettings;
 
@@ -173,6 +176,8 @@ struct NetworkPlayerEntry
 	float PingMs = 0.0f;
 	bool bIsLocal = false;
 	bool bIsHost = false;
+	bool bIsDead = false;
+	bool bSpectatingMe = false;
 };
 
 struct SteamPopEntry
@@ -218,6 +223,15 @@ struct NetworkTelemetrySnapshot
 	bool bHostIpLikelyRelay = false;
 	bool bHostGeoPending = false;
 	std::string EosHostRegion;
+	bool bLocalPlayerDead = false;
+	std::vector<std::string> SpectatingMePlayers;
+	bool bEosP2PAvailable = false;
+	int EosNatType = 0; // 0=Unknown, 1=Open, 2=Moderate, 3=Strict
+	int EosActiveRelayControl = 1;
+	int EosConnectionType = 0; // 0=Unknown, 1=Direct, 2=Relay
+	int EosDirectUpgrades = 0;
+	uint64_t EosQueueInMaxBytes = 0;
+	uint64_t EosQueueOutMaxBytes = 0;
 	std::vector<NetworkPlayerEntry> RoomPlayers;
 };
 
@@ -289,6 +303,7 @@ struct Cheats
 	static void UpdateOfficialScore();
 	static void UpdateLobbyWeapons();
 	static void UpdateNonLethalBullets();
+	static TSubclassOf<UDamageType> ResolveKindGunClientDamage(AReadyOrNotCharacter* Target, float* OutDamage);
 	static void UpdateCustomPlayerName();
 	static void ApplyCustomPlayerNameNow();
 	static void RestoreOriginalPlayerName();
@@ -301,6 +316,9 @@ struct Cheats
 	static void RestoreNetworkStabilizerNow();
 	static void ResetNetworkStabilizerWorldState();
 	static void RefreshSteamPopPings();
+	static void RefreshEosNatType();
+	static void ShutdownEosP2P();
+	static bool HasActiveEosNotifications();
 	static bool ShouldSuppressHostDisconnectEvent(const UObject* Object, UFunction* Function, void* Params);
 	static void ShutdownNetworkGeoIpWorker();
 	static NetworkTelemetrySnapshot GetNetworkTelemetrySnapshot();
@@ -315,6 +333,7 @@ struct Cheats
 	static void DrawReticle();
 	static void GetAllEvidence();
 	static void ReportAllToTOC();
+	static void ForceAllReady();
 	static void TriggerBot();
 	static void RenderEnabledOptions();
 	static void ChangeFOV();

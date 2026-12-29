@@ -103,6 +103,8 @@ namespace
 
 		SanitizeFloat(NetworkSettings.HudPosition.x, 0.0f, 7680.0f, 20.0f);
 		SanitizeFloat(NetworkSettings.HudPosition.y, 0.0f, 4320.0f, 20.0f);
+		if (NetworkSettings.EosRelayControl < 0 || NetworkSettings.EosRelayControl > 2)
+			NetworkSettings.EosRelayControl = 1;
 
 		std::string CleanCluster;
 		CleanCluster.reserve(4);
@@ -312,6 +314,8 @@ std::string SerializeSettings()
 	PUT_B("network", HostDisconnectShield, NetworkSettings.HostDisconnectShield);
 	PUT_B("network", EnableHostGeoIp, NetworkSettings.EnableHostGeoIp);
 	PUT_B("network", ShowHudPlayers, NetworkSettings.ShowHudPlayers);
+	PUT_I("network", EosRelayControl, NetworkSettings.EosRelayControl);
+	PUT_B("network", EosEnlargePacketQueue, NetworkSettings.EosEnlargePacketQueue);
 	PUT_V2("network", HudPosition, NetworkSettings.HudPosition);
 
 	Out << "\n[gui]\n";
@@ -563,6 +567,8 @@ void ConfigManager::LoadSettings()
 	GetBool("network.HostDisconnectShield", NetworkSettings.HostDisconnectShield);
 	GetBool("network.EnableHostGeoIp", NetworkSettings.EnableHostGeoIp);
 	GetBool("network.ShowHudPlayers", NetworkSettings.ShowHudPlayers);
+	GetInt("network.EosRelayControl", NetworkSettings.EosRelayControl);
+	GetBool("network.EosEnlargePacketQueue", NetworkSettings.EosEnlargePacketQueue);
 	GetVec2("network.HudPosition", NetworkSettings.HudPosition);
 
 	int RefillKey = static_cast<int>(GUI::RefillLoadoutKey);

@@ -12,6 +12,7 @@ extern std::atomic<int> g_ProcessEventCount;
 extern std::atomic<int> g_LobbyFiringRangeHookCount;
 extern std::atomic<int> g_SteamNameHookCount;
 extern std::atomic<int> g_WsSendHookCount;
+extern std::atomic<int> g_EosP2PHookCount;
 extern std::atomic<bool> Cleaning;
 
 namespace
@@ -486,24 +487,32 @@ static void Cleanup(HMODULE hModule)
 	if (MiscSettings.ShouldAutoSave)
 		ConfigManager::SaveSettings();
 
-	// Reset BulletTime / NetworkStabilizer safely on the UE GameThread before setting Cleaning/disabling hooks
-	if (CVars.BulletTime || CVars.NetworkStabilizer)
+	// Reset BulletTime / NetworkStabilizer and unregister EOS P2P callbacks safely on the UE GameThread before setting Cleaning/disabling hooks
 	{
 		const bool bResetBulletTime = CVars.BulletTime;
 		const bool bResetNetwork = CVars.NetworkStabilizer;
 		CVars.BulletTime = false;
 		CVars.NetworkStabilizer = false;
-		if (!Utils::bIsLoading || bResetNetwork)
+		auto TeardownDone = std::make_shared<std::atomic<bool>>(false);
+		Cheats::EnqueueGameThreadAction([bResetBulletTime, bResetNetwork, TeardownDone]()
 		{
-			Cheats::EnqueueGameThreadAction([bResetBulletTime, bResetNetwork]()
-			{
-				if (bResetBulletTime && !Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
-					GVars.World->K2_GetWorldSettings()->TimeDilation = 1.0f;
-				if (bResetNetwork)
-					Cheats::RestoreNetworkStabilizerNow();
-			});
-			Sleep(50);
+			if (bResetBulletTime && !Utils::bIsLoading && GVars.World && GVars.World->VTable && GVars.World->K2_GetWorldSettings())
+				GVars.World->K2_GetWorldSettings()->TimeDilation = 1.0f;
+			if (bResetNetwork)
+				Cheats::RestoreNetworkStabilizerNow();
+			Cheats::ShutdownEosP2P();
+			TeardownDone->store(true, std::memory_order_release);
+		});
+		g_TeardownPending.store(true, std::memory_order_release);
+		int WaitMs = 0;
+		while (!TeardownDone->load(std::memory_order_acquire) && WaitMs < 1500)
+		{
+			Sleep(15);
+			WaitMs += 15;
 		}
+		g_TeardownPending.store(false, std::memory_order_release);
+		DX12::Log("[Cleanup] GameThread teardown done=%d waitMs=%d eosNotifActive=%d",
+			(int)TeardownDone->load(std::memory_order_acquire), WaitMs, (int)Cheats::HasActiveEosNotifications());
 	}
 
 	GUI::ShowMenu = false;
@@ -534,7 +543,7 @@ static void Cleanup(HMODULE hModule)
 	OverlayWindow::Stop();
 	Cheats::ShutdownNetworkGeoIpWorker();
 
-	// Only game-logic & ws2_32 hooks remain (ProcessEvent / LobbyFiringRange / SteamPersonaName / GeoIP) — zero DXGI hooks!
+	// Only game-logic, ws2_32 & EOSSDK hooks remain (ProcessEvent / LobbyFiringRange / SteamPersonaName / GeoIP / EosP2P) — zero DXGI hooks!
 	MH_DisableHook(MH_ALL_HOOKS);
 
 	auto AreAllHooksDrained = []() -> bool
@@ -542,7 +551,8 @@ static void Cleanup(HMODULE hModule)
 		return g_ProcessEventCount.load() == 0 &&
 			g_LobbyFiringRangeHookCount.load() == 0 &&
 			g_SteamNameHookCount.load() == 0 &&
-			g_WsSendHookCount.load() == 0;
+			g_WsSendHookCount.load() == 0 &&
+			g_EosP2PHookCount.load() == 0;
 	};
 
 	for (int attempt = 0; attempt < 2; attempt++)
@@ -556,8 +566,14 @@ static void Cleanup(HMODULE hModule)
 	if (!AreAllHooksDrained())
 	{
 		bCanUnloadModule = false;
-		DX12::Log("[Cleanup] hooks still in flight (pe=%d lobby=%d steam=%d ws=%d); skipping FreeLibrary for safety",
-			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(), g_SteamNameHookCount.load(), g_WsSendHookCount.load());
+		DX12::Log("[Cleanup] hooks still in flight (pe=%d lobby=%d steam=%d ws=%d eos=%d); skipping FreeLibrary for safety",
+			g_ProcessEventCount.load(), g_LobbyFiringRangeHookCount.load(), g_SteamNameHookCount.load(), g_WsSendHookCount.load(), g_EosP2PHookCount.load());
+	}
+
+	if (bCanUnloadModule && Cheats::HasActiveEosNotifications())
+	{
+		bCanUnloadModule = false;
+		DX12::Log("[Cleanup] EOS notifications still active; skipping FreeLibrary for safety");
 	}
 
 	if (bCanUnloadModule)
@@ -660,6 +676,9 @@ DWORD MainThread(HMODULE hModule)
 
 	const bool bGeoIpHooked = Hooks::HookNetworkGeoIp();
 	DX12::Log("[Init] Hooks::HookNetworkGeoIp queued=%d", (int)bGeoIpHooked);
+
+	const bool bEosP2PHooked = Hooks::HookEosP2P();
+	DX12::Log("[Init] Hooks::HookEosP2P queued=%d", (int)bEosP2PHooked);
 
 	const MH_STATUS ApplyStatus = MH_ApplyQueued();
 	DX12::Log("[Init] MH_ApplyQueued result=%d", (int)ApplyStatus);

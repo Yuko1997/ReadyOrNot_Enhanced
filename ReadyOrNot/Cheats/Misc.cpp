@@ -910,6 +910,10 @@ void Cheats::ClearPendingWorldQueues()
 		g_NonLethalBackupWorld = nullptr;
 	}
 	{
+		extern void ResetKindGunClientDamageCache();
+		ResetKindGunClientDamageCache();
+	}
+	{
 		std::lock_guard<std::mutex> Lock(g_CustomNameStateMutex);
 		g_LastCustomNamePlayerState = nullptr;
 		g_LastAttemptedPlayerName.clear();
@@ -3284,6 +3288,49 @@ void Cheats::TickPendingReports()
 	}
 }
 
+void Cheats::ForceAllReady()
+{
+	UWorld* LiveWorld = UWorld::GetWorld();
+	if (!LiveWorld || LiveWorld != GVars.World || Utils::bIsLoading.load() ||
+		!GVars.PlayerController || !Utils::IsValidActor(GVars.PlayerController) ||
+		!GVars.PlayerController->HasAuthority() ||
+		!GVars.GameState || !GVars.GameState->VTable)
+		return;
+
+	int AppliedCount = 0;
+	int AlreadyReadyCount = 0;
+	int SkippedCount = 0;
+
+	TArray<APlayerState*>& Players = GVars.GameState->PlayerArray;
+	const int32 PlayerCount = Players.Num();
+	for (int32 i = 0; i < PlayerCount; ++i)
+	{
+		APlayerState* PS = Players[i];
+		if (!PS || !Utils::IsValidActor(PS) || !PS->IsA(AReadyOrNotPlayerState::StaticClass()))
+		{
+			++SkippedCount;
+			continue;
+		}
+
+		AReadyOrNotPlayerState* RonPS = static_cast<AReadyOrNotPlayerState*>(PS);
+		if (RonPS->bReady)
+		{
+			++AlreadyReadyCount;
+			continue;
+		}
+
+		APlayerController* PC = RonPS->GetPlayerController();
+		if (PC && Utils::IsValidActor(PC) && PC->IsA(AReadyOrNotPlayerController::StaticClass()))
+			static_cast<AReadyOrNotPlayerController*>(PC)->Server_SetReadyState(true);
+
+		RonPS->bReady = true;
+		++AppliedCount;
+	}
+
+	DX12::Log("[ForceAllReady] applied=%d alreadyReady=%d skipped=%d",
+		AppliedCount, AlreadyReadyCount, SkippedCount);
+}
+
 void Cheats::TriggerBot()
 {
 	if (!CVars.TriggerBot || Utils::bIsLoading) return;
@@ -4119,6 +4166,246 @@ namespace
 			DX12::Log("[SEH] RestoreNonLethalNPC exception 0x%08X (char=%p)", GetExceptionCode(), (void*)Char);
 		}
 	}
+
+	std::mutex g_KindGunDmgMutex;
+	UClass* g_CachedKindGunDmgClass = nullptr;
+	bool g_CachedKindGunCausesHpDmg = true;
+	bool g_KindGunDmgScanned = false;
+
+	bool InspectStunDamageClassPod(
+		UObject* Obj,
+		UClass* ClassMeta,
+		UClass* StunBaseClass,
+		UClass** OutClass,
+		uint8* OutStunType,
+		bool* OutAutoApply,
+		bool* OutNonLethal,
+		bool* OutCauseHpDmg,
+		float* OutLtlAmount)
+	{
+		if (OutClass) *OutClass = nullptr;
+		if (!Obj || !ClassMeta || !StunBaseClass)
+			return false;
+		__try
+		{
+			if (IsBadReadPtr(Obj, sizeof(UClass)))
+				return false;
+			if (!Obj->VTable || !Obj->Class)
+				return false;
+			if (!Obj->IsA(ClassMeta))
+				return false;
+
+			UClass* Cls = static_cast<UClass*>(Obj);
+			if (Cls == StunBaseClass)
+				return false;
+
+			bool bDerivesFromStun = false;
+			UStruct* Cur = Cls->SuperStruct;
+			int Depth = 0;
+			while (Cur && Depth < 32)
+			{
+				if (IsBadReadPtr(Cur, sizeof(UStruct)))
+					return false;
+				if (Cur == StunBaseClass)
+				{
+					bDerivesFromStun = true;
+					break;
+				}
+				Cur = Cur->SuperStruct;
+				++Depth;
+			}
+			if (!bDerivesFromStun)
+				return false;
+
+			UObject* Cdo = Cls->ClassDefaultObject;
+			if (!Cdo || IsBadReadPtr(Cdo, sizeof(UStunDamage)))
+				return false;
+			if (!Cdo->VTable || !Cdo->Class)
+				return false;
+
+			auto* StunCdo = static_cast<UStunDamage*>(Cdo);
+			if (OutClass) *OutClass = Cls;
+			if (OutStunType) *OutStunType = static_cast<uint8>(StunCdo->StunType);
+			if (OutAutoApply) *OutAutoApply = StunCdo->bAutoApplyStunDamage;
+			if (OutNonLethal) *OutNonLethal = StunCdo->bNonLethal;
+			if (OutCauseHpDmg) *OutCauseHpDmg = StunCdo->bCauseHealthDamage;
+			if (OutLtlAmount) *OutLtlAmount = StunCdo->LessThanLethalAmount;
+			return true;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+	}
+
+	float ComputeKindGunHealthDamagePod(AReadyOrNotCharacter* Target, bool bCausesHpDmg)
+	{
+		(void)bCausesHpDmg;
+		// Even with causeHp=0 stun classes (e.g. TaserDamage_C), Server_ApplyPointDamage still subtracts BaseDamage from server HP.
+		// Keep BaseDamage minimal (1.0f, or 0.01f near incapacitation threshold) so the Blueprint stun triggers without killing.
+		if (!Target)
+			return 1.0f;
+		__try
+		{
+			if (IsBadReadPtr(Target, sizeof(void*)) || !Target->VTable)
+				return 1.0f;
+
+			const float CurHp = Target->GetCurrentHealth();
+			float MaxHp = 0.0f;
+			float IncapMult = 0.0f;
+			if (Target->CharacterHealth && !IsBadReadPtr(Target->CharacterHealth, sizeof(void*)))
+			{
+				MaxHp = Target->CharacterHealth->MaxResource;
+				IncapMult = Target->CharacterHealth->IncapacitationHealthMultiplier;
+			}
+			const float Threshold = (IncapMult > 1.0f && MaxHp > 0.0f) ? (MaxHp / IncapMult) : 15.0f;
+			const float SafeFloor = (Threshold > 6.0f) ? (Threshold + 10.0f) : 20.0f;
+			if (CurHp <= SafeFloor + 2.0f)
+				return 0.01f;
+			return 1.0f;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return 1.0f;
+		}
+	}
+}
+
+void ResetKindGunClientDamageCache()
+{
+	std::lock_guard<std::mutex> Lock(g_KindGunDmgMutex);
+	g_CachedKindGunDmgClass = nullptr;
+	g_CachedKindGunCausesHpDmg = true;
+	g_KindGunDmgScanned = false;
+}
+
+TSubclassOf<UDamageType> Cheats::ResolveKindGunClientDamage(AReadyOrNotCharacter* Target, float* OutDamage)
+{
+	UClass* SelectedClass = nullptr;
+	bool bCausesHpDmg = true;
+
+	{
+		std::lock_guard<std::mutex> Lock(g_KindGunDmgMutex);
+		if (!g_KindGunDmgScanned)
+		{
+			g_KindGunDmgScanned = true;
+
+			UClass* ClassMeta = UClass::StaticClass();
+			UClass* StunBase = UStunDamage::StaticClass();
+			TUObjectArray* Objects = UObject::GObjects.GetTypedPtr();
+
+			struct StunCandidate
+			{
+				UClass* Cls = nullptr;
+				std::string Name;
+				int Score = -10000;
+				uint8 StunType = 0;
+				bool bAutoApply = false;
+				bool bNonLethal = false;
+				bool bCauseHpDmg = true;
+				float LtlAmount = 0.0f;
+			};
+
+			std::vector<StunCandidate> Candidates;
+			if (ClassMeta && StunBase && Objects)
+			{
+				const int32 Total = Objects->Num();
+				for (int32 i = 0; i < Total; ++i)
+				{
+					UObject* Obj = Objects->GetByIndex(i);
+					if (!Obj)
+						continue;
+
+					UClass* Cls = nullptr;
+					uint8 StunType = 0;
+					bool bAutoApply = false;
+					bool bNonLethal = false;
+					bool bCauseHp = true;
+					float LtlAmount = 0.0f;
+
+					if (!InspectStunDamageClassPod(Obj, ClassMeta, StunBase, &Cls, &StunType, &bAutoApply, &bNonLethal, &bCauseHp, &LtlAmount))
+						continue;
+
+					if (!Cls)
+						continue;
+
+					std::string Name = Cls->GetName();
+					const bool bIsBp = (Name.size() >= 2 && Name.compare(Name.size() - 2, 2, "_C") == 0);
+
+					// Skip completely unconfigured classes unless nothing better exists
+					int Score = 0;
+					if (StunType == 0 && !bAutoApply && LtlAmount <= 0.0f)
+						Score -= 300;
+					if (bIsBp)
+						Score += 200;
+					if (!bCauseHp && bNonLethal)
+						Score += 500;
+					else if (!bCauseHp)
+						Score += 250;
+					else if (bNonLethal)
+						Score += 120;
+
+					switch (StunType)
+					{
+					case 5: Score += 300; break; // ST_Beanbag
+					case 1: Score += 280; break; // ST_Tased
+					case 3: Score += 260; break; // ST_Flash
+					case 4: Score += 250; break; // ST_Stung
+					case 6: Score += 200; break; // ST_Pepperball
+					case 7: Score += 180; break; // ST_Rubberball
+					default: break;
+					}
+
+					if (bAutoApply) Score += 100;
+					if (LtlAmount > 0.0f) Score += 80;
+
+					Candidates.push_back({ Cls, std::move(Name), Score, StunType, bAutoApply, bNonLethal, bCauseHp, LtlAmount });
+				}
+			}
+
+			std::sort(Candidates.begin(), Candidates.end(), [](const StunCandidate& A, const StunCandidate& B)
+			{
+				return A.Score > B.Score;
+			});
+
+			const size_t LogCount = (Candidates.size() < 8) ? Candidates.size() : 8;
+			for (size_t i = 0; i < LogCount; ++i)
+			{
+				const auto& C = Candidates[i];
+				DX12::Log("[KindGun][Client] cand[%zu]=%s score=%d stun=%u auto=%d nl=%d hp=%d ltl=%.1f",
+					i, C.Name.c_str(), C.Score, (unsigned)C.StunType, (int)C.bAutoApply, (int)C.bNonLethal, (int)C.bCauseHpDmg, C.LtlAmount);
+			}
+
+			if (!Candidates.empty())
+			{
+				g_CachedKindGunDmgClass = Candidates[0].Cls;
+				g_CachedKindGunCausesHpDmg = Candidates[0].bCauseHpDmg;
+				DX12::Log("[KindGun][Client] selected dmgClass=%s stunType=%u auto=%d nonLethal=%d causeHp=%d ltl=%.1f",
+					Candidates[0].Name.c_str(), (unsigned)Candidates[0].StunType,
+					(int)Candidates[0].bAutoApply, (int)Candidates[0].bNonLethal,
+					(int)Candidates[0].bCauseHpDmg, Candidates[0].LtlAmount);
+			}
+			else
+			{
+				g_CachedKindGunDmgClass = UFlashbangDamageType::StaticClass();
+				if (!g_CachedKindGunDmgClass)
+					g_CachedKindGunDmgClass = UBeanbagDamageType::StaticClass();
+				g_CachedKindGunCausesHpDmg = true;
+				DX12::Log("[KindGun][Client] fallback dmgClass=%s",
+					g_CachedKindGunDmgClass ? g_CachedKindGunDmgClass->GetName().c_str() : "null");
+			}
+		}
+
+		SelectedClass = g_CachedKindGunDmgClass;
+		bCausesHpDmg = g_CachedKindGunCausesHpDmg;
+	}
+
+	if (OutDamage)
+		*OutDamage = ComputeKindGunHealthDamagePod(Target, bCausesHpDmg);
+
+	if (!SelectedClass)
+		SelectedClass = UBeanbagDamageType::StaticClass();
+	return TSubclassOf<UDamageType>(SelectedClass);
 }
 
 void Cheats::UpdateLobbyWeapons()

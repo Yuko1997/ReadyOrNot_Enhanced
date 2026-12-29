@@ -266,9 +266,12 @@ void Cheats::SilentAim(void* FireParams, bool bIsServerOnFire, ABaseMagazineWeap
 						TargetChar->IsSurrendered();
 					if (!bAlreadyHandled)
 					{
+						float KindDmg = 35.0f;
+						TSubclassOf<UDamageType> KindDmgType = Cheats::ResolveKindGunClientDamage(TargetChar, &KindDmg);
+						FinalDmgLog = KindDmg;
 						GVars.ReadyOrNotChar->Server_ApplyPointDamage(
-							TargetChar, 1.0f, DirUnit, HitResult,
-							GVars.PlayerController, Weapon, UBeanbagDamageType::StaticClass());
+							TargetChar, KindDmg, DirUnit, HitResult,
+							GVars.PlayerController, Weapon, KindDmgType);
 					}
 				}
 				else if (CVars.NonLethalBullets)

@@ -145,10 +145,26 @@ bool hkIsInLobbyFiringRange(AActor* Actor)
 	return oIsInLobbyFiringRange ? oIsInLobbyFiringRange(Actor) : false;
 }
 
+static std::atomic<DWORD> g_GameThreadId{ 0 };
+
 void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 {
 	ProcessEventScope Scope(g_ProcessEventCount);
 	static thread_local bool bInsideHook = false;
+	if (Object && Function && g_TeardownPending.load(std::memory_order_acquire) &&
+		!bInsideHook && !OverlayWindow::IsOverlayThread())
+	{
+		const DWORD KnownGt = g_GameThreadId.load(std::memory_order_relaxed);
+		if (KnownGt == 0 || GetCurrentThreadId() == KnownGt)
+		{
+			if (g_TeardownPending.exchange(false, std::memory_order_acq_rel))
+			{
+				bInsideHook = true;
+				Cheats::FlushGameThreadActions();
+				bInsideHook = false;
+			}
+		}
+	}
 	if (!Object || !Function || Cleaning.load() || bInsideHook || OverlayWindow::IsOverlayThread()) {
 		if (oProcessEvent) oProcessEvent(Object, Function, Params);
 		return;
@@ -157,7 +173,6 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 	bInsideHook = true;
 
 	try {
-		static std::atomic<DWORD> g_GameThreadId{ 0 };
 		static std::atomic<uint64_t> g_LastGameTickMs{ 0 };
 
 		const DWORD CurTid = GetCurrentThreadId();
@@ -393,12 +408,16 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 							if (!bAlreadyHandled)
 							{
 								const float CurHp = Target->GetCurrentHealth();
+								float KindDmg = 35.0f;
+								TSubclassOf<UDamageType> KindDmgType = Cheats::ResolveKindGunClientDamage(Target, &KindDmg);
 								GVars.ReadyOrNotChar->Server_ApplyPointDamage(
-									Target, 1.0f, HitDir, SafeHit,
+									Target, KindDmg, HitDir, SafeHit,
 									GVars.PlayerController,
 									const_cast<ABaseMagazineWeapon*>(Weapon),
-									UBeanbagDamageType::StaticClass());
-								DX12::Log("[KindGun][Client] Hitscan->Beanbag target=%p hp=%.1f", (void*)Target, CurHp);
+									KindDmgType);
+								DX12::Log("[KindGun][Client] Hitscan->Stun target=%p hp=%.1f dmg=%.1f type=%s",
+									(void*)Target, CurHp, KindDmg,
+									KindDmgType.Get() ? KindDmgType.Get()->GetName().c_str() : "null");
 							}
 							bInsideHook = false;
 							return;
@@ -471,8 +490,13 @@ void hkProcessEvent(const UObject* Object, UFunction* Function, void* Params)
 								bInsideHook = false;
 								return;
 							}
-							P->BaseDamage = 1.0f;
-							P->DamageTypeClass = UBeanbagDamageType::StaticClass();
+							float KindDmg = 35.0f;
+							TSubclassOf<UDamageType> KindDmgType = Cheats::ResolveKindGunClientDamage(Target, &KindDmg);
+							P->BaseDamage = KindDmg;
+							P->DamageTypeClass = KindDmgType;
+							DX12::Log("[KindGun][Client] PointDamage->Stun target=%p dmg=%.1f type=%s",
+								(void*)Target, KindDmg,
+								KindDmgType.Get() ? KindDmgType.Get()->GetName().c_str() : "null");
 						}
 						else
 						{
